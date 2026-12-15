@@ -8,12 +8,13 @@
 //
 // Secret: BOT_TOKEN (from @BotFather). Variable: TIMEZONE (wrangler.toml).
 
-import { handleUpdate, makeApi, registerCommands, registerMenuButton } from "./bot.js";
-import { reminderText } from "./deadlines.js";
+import { handleUpdate, makeApi, registerCommands, registerMenuButton, registerProfile } from "./bot.js";
+import { reminderMessage } from "./deadlines.js";
 import { DeadlineStore } from "./store.js";
 import { deadlinesForUser, validateInitData } from "./webapp.js";
 
 let cachedUsername;
+const botUsername = async (api) => (cachedUsername ??= (await api("getMe")).username);
 
 // Derive the webhook secret from the bot token so only one secret is needed.
 async function webhookSecret(token) {
@@ -23,6 +24,8 @@ async function webhookSecret(token) {
 
 // The deadlines database: one SQLite-backed Durable Object for the whole bot.
 // Each call is a POST {method, args} that runs the DeadlineStore method.
+const STORE_METHODS = ["add", "setTopic", "upcoming", "allUpcoming", "remove", "takeDue"];
+
 export class Store {
   constructor(state) {
     this.db = new DeadlineStore(state.storage.sql);
@@ -30,7 +33,7 @@ export class Store {
 
   async fetch(request) {
     const { method, args } = await request.json();
-    if (!["add", "upcoming", "allUpcoming", "remove", "takeDue"].includes(method)) return new Response("bad method", { status: 400 });
+    if (!STORE_METHODS.includes(method)) return new Response("bad method", { status: 400 });
     return Response.json(this.db[method](...args) ?? null);
   }
 }
@@ -43,13 +46,7 @@ function storeClient(env) {
     if (!res.ok) throw new Error(`store.${method}: ${res.status}`);
     return res.json();
   };
-  return {
-    add: (d) => call("add", d),
-    upcoming: (chatId, now) => call("upcoming", chatId, now),
-    allUpcoming: (now) => call("allUpcoming", now),
-    remove: (chatId, id) => call("remove", chatId, id),
-    takeDue: (now) => call("takeDue", now),
-  };
+  return Object.fromEntries(STORE_METHODS.map((m) => [m, (...args) => call(m, ...args)]));
 }
 
 const tzOf = (env) => env.TIMEZONE || "Asia/Tashkent";
@@ -68,8 +65,7 @@ export default {
       }
       const update = await request.json();
       try {
-        cachedUsername ??= (await api("getMe")).username;
-        await handleUpdate(api, cachedUsername, update, { store: storeClient(env), tz: tzOf(env), appUrl });
+        await handleUpdate(api, await botUsername(api), update, { store: storeClient(env), tz: tzOf(env), appUrl });
       } catch (e) {
         console.error(`update ${update.update_id}: ${e.stack ?? e}`);
       }
@@ -101,7 +97,8 @@ export default {
         });
         const commands = await registerCommands(api);
         await registerMenuButton(api, appUrl);
-        return Response.json({ ok: true, bot: `@${me.username}`, webhook: `${url.origin}/webhook`, app: appUrl, commands });
+        const profile = await registerProfile(api).catch((e) => `not set (${e.message})`);
+        return Response.json({ ok: true, bot: `@${me.username}`, webhook: `${url.origin}/webhook`, app: appUrl, commands, profile });
       } catch (e) {
         return Response.json({ ok: false, error: e.message }, { status: 502 });
       }
@@ -114,14 +111,12 @@ export default {
     const store = storeClient(env);
     if (!env.BOT_TOKEN || !store) return;
     const api = makeApi(env.BOT_TOKEN);
-    for (const d of await store.takeDue(Date.now())) {
+    const due = await store.takeDue(Date.now());
+    if (!due.length) return;
+    const username = await botUsername(api).catch(() => null); // only needed for the button
+    for (const d of due) {
       try {
-        await api("sendMessage", {
-          chat_id: d.chat_id,
-          ...(d.thread_id ? { message_thread_id: d.thread_id } : {}),
-          text: reminderText(d, tzOf(env)),
-          parse_mode: "HTML",
-        });
+        await api("sendMessage", reminderMessage(d, tzOf(env), username));
       } catch (e) {
         console.error(`reminder #${d.id}: ${e.message}`);
       }

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 import { InputError, compute, letterFor, parseNumbers, requiredFinal } from "../public/calc.js";
 import { needReply, parseNeed, scoreReply } from "../src/messages.js";
-import { TelegramError, handleUpdate } from "../src/bot.js";
+import { DESCRIPTION, SHORT_DESCRIPTION, TelegramError, handleUpdate, registerProfile } from "../src/bot.js";
 import worker from "../src/index.js";
 
 const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
@@ -159,4 +159,22 @@ test("worker rejects webhooks without the secret header", async () => {
     { BOT_TOKEN: "1:abc" },
   );
   assert.equal(res.status, 403);
+});
+
+test("/setup fills in the bot's description only when it is empty", async () => {
+  const profile = { description: "", short_description: "Written in BotFather" };
+  const calls = [];
+  const api = async (method, params = {}) => {
+    calls.push(method);
+    if (method === "getMyDescription") return { description: profile.description };
+    if (method === "getMyShortDescription") return { short_description: profile.short_description };
+    if (method === "setMyDescription") profile.description = params.description;
+    return true;
+  };
+  assert.equal(await registerProfile(api), "set description");
+  assert.equal(profile.description, DESCRIPTION);
+  assert.equal(profile.short_description, "Written in BotFather");
+  assert.ok(!calls.includes("setMyShortDescription"));
+  assert.equal(await registerProfile(api), "kept");
+  assert.ok(DESCRIPTION.length <= 512 && SHORT_DESCRIPTION.length <= 120);
 });

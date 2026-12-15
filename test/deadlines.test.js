@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { InputError } from "../public/calc.js";
 import { handleUpdate } from "../src/bot.js";
+import { reminderMessage } from "../src/deadlines.js";
 import { Store } from "../src/index.js";
 import { DeadlineStore } from "../src/store.js";
 import { parseDeadline } from "../src/time.js";
@@ -143,11 +144,74 @@ test("/pin_app: admins post and pin an Open app button in the topic", async () =
   const post = calls.find(([m, p]) => m === "sendMessage" && p.reply_markup)[1];
   assert.equal(post.message_thread_id, 77);
   assert.equal(post.ephemeral_message_parameters, undefined); // visible to everyone
-  assert.equal(post.reply_markup.inline_keyboard[0][0].url, "https://t.me/Econ315Bot?startapp");
+  assert.deepEqual(post.reply_markup.inline_keyboard.flat().map((b) => b.url), [
+    "https://t.me/Econ315Bot?startapp",
+    "https://t.me/Econ315Bot?startapp=deadlines",
+    "https://t.me/Econ315Bot?startapp=materials",
+  ]);
   assert.ok(calls.some(([m, p]) => m === "pinChatMessage" && p.message_id === 99));
 
   const member = fakeApi("member");
   await handleUpdate(member.api, "Econ315Bot", { message: forumMsg("/pin_app") }, {});
   assert.ok(!member.calls.some(([m]) => m === "pinChatMessage"));
   assert.match(member.calls.filter(([m]) => m === "sendMessage").at(-1)[1].text, /Only group admins/);
+});
+
+// A message in the "Game Theory" topic: Telegram attaches the topic's first
+// message as reply_to_message.
+const inTopic = (name, text, extra = {}) =>
+  forumMsg(text, { reply_to_message: { message_id: 77, forum_topic_created: { name, icon_color: 0 } }, ...extra });
+
+test("deadlines remember their topic and link to the app", async () => {
+  const store = new DeadlineStore(sqlite());
+  const opts = { store, tz: TZ, now: NOW };
+  const { api, calls } = fakeApi();
+  await handleUpdate(api, "Econ315Bot", { message: inTopic("Game Theory", "/deadline 05.12 HW3") }, opts);
+  const [, post] = calls.at(-1);
+  assert.match(post.text, /New deadline[\s\S]*HW3/);
+  assert.deepEqual(post.reply_markup.inline_keyboard, [[{ text: "🗓 All deadlines", url: "https://t.me/Econ315Bot?startapp=deadlines" }]]);
+  assert.equal(store.upcoming(-100, NOW)[0].topic, "Game Theory");
+
+  // Renamed topics are picked up from the service message.
+  await handleUpdate(api, "Econ315Bot", { message: { message_id: 9, message_thread_id: 77, chat: { id: -100, type: "supergroup", is_forum: true }, forum_topic_edited: { name: "Game Theory (ECON315)" } } }, opts);
+  await handleUpdate(api, "Econ315Bot", { message: forumMsg("/deadlines", { ephemeral_message_id: 3 }) }, opts);
+  const [, list] = calls.at(-1);
+  assert.match(list.text, /<b>HW3<\/b> · Game Theory \(ECON315\)/);
+  assert.equal(list.reply_markup.inline_keyboard[0][0].url, "https://t.me/Econ315Bot?startapp=deadlines");
+
+  // A reply to someone else carries no topic name; the known one stays.
+  await handleUpdate(api, "Econ315Bot", { message: forumMsg("/deadline 06.12 HW4", { reply_to_message: { message_id: 50, text: "hi" } }) }, opts);
+  assert.deepEqual(store.upcoming(-100, NOW).map((d) => d.topic), ["Game Theory (ECON315)", "Game Theory (ECON315)"]);
+  // New topics are remembered too.
+  await handleUpdate(api, "Econ315Bot", { message: { message_id: 80, message_thread_id: 80, chat: { id: -100, type: "supergroup", is_forum: true }, forum_topic_created: { name: "Econometrics" } } }, opts);
+  store.add({ chatId: -100, threadId: 80, title: "PS5", due: NOW + D, now: NOW });
+  assert.equal(store.upcoming(-100, NOW)[0].topic, "Econometrics");
+});
+
+test("reminders link to the app's deadlines", () => {
+  const d = { id: 1, chat_id: -100, thread_id: 7, title: "HW <3>", due: NOW + D, label: "tomorrow" };
+  const m = reminderMessage(d, TZ, "Econ315Bot");
+  assert.equal(m.message_thread_id, 7);
+  assert.match(m.text, /HW &lt;3&gt;<\/b> is due tomorrow/);
+  assert.equal(m.reply_markup.inline_keyboard[0][0].url, "https://t.me/Econ315Bot?startapp=deadlines");
+  assert.equal(reminderMessage(d, TZ, null).reply_markup, undefined); // username unknown: no button
+});
+
+test("/app in a course's topic offers that course; /start and private /deadlines open the app", async () => {
+  const { api, calls } = fakeApi();
+  await handleUpdate(api, "Econ315Bot", { message: inTopic("💻 Programming 2", "/app", { ephemeral_message_id: 3 }) }, {});
+  const rows = calls.at(-1)[1].reply_markup.inline_keyboard;
+  assert.deepEqual(rows[0].map((b) => [b.text, b.url]), [
+    ["📱 Open app", "https://t.me/Econ315Bot?startapp"],
+    ["💻 Programming 2", "https://t.me/Econ315Bot?startapp=cp2"],
+  ]);
+  await handleUpdate(api, "Econ315Bot", { message: inTopic("Off-topic", "/app", { ephemeral_message_id: 3 }) }, {});
+  assert.equal(calls.at(-1)[1].reply_markup.inline_keyboard[0].length, 1);
+
+  const dm = { message_id: 1, chat: { id: 42, type: "private" }, from: { id: 42, first_name: "Ann" } };
+  await handleUpdate(api, "Econ315Bot", { message: { ...dm, text: "/start" } }, { appUrl: "https://x/app/" });
+  assert.match(calls.at(-1)[1].text, /helper bot/);
+  assert.equal(calls.at(-1)[1].reply_markup.inline_keyboard[0][0].web_app.url, "https://x/app/");
+  await handleUpdate(api, "Econ315Bot", { message: { ...dm, text: "/deadlines" } }, { appUrl: "https://x/app/" });
+  assert.equal(calls.at(-1)[1].reply_markup.inline_keyboard[0][0].web_app.url, "https://x/app/?page=deadlines");
 });

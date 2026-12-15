@@ -40,6 +40,10 @@ export async function validateInitData(initData, botToken, { now = Date.now(), m
 
 const MEMBER = new Set(["creator", "administrator", "member"]);
 
+// Link that opens the bot's main mini app, optionally on one page
+// ("deadlines", "materials" or a course id). Works in groups too.
+export const appLink = (username, page) => `https://t.me/${username}?startapp${page ? `=${page}` : ""}`;
+
 // Link to a topic (or the group) for members: t.me/c/<id without -100>/<topic>
 export function topicLink(chatId, threadId) {
   const internal = String(chatId).replace(/^-100/, "");
@@ -60,5 +64,5 @@ export async function deadlinesForUser(api, store, userId, now = Date.now()) {
   }
   return all
     .filter((d) => allowed.get(d.chat_id))
-    .map((d) => ({ id: d.id, title: d.title, due: d.due, link: topicLink(d.chat_id, d.thread_id) }));
+    .map((d) => ({ id: d.id, title: d.title, due: d.due, topic: d.topic ?? null, link: topicLink(d.chat_id, d.thread_id) }));
 }

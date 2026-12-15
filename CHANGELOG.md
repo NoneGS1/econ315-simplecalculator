@@ -3,6 +3,29 @@
 All notable changes to the Economics & Data Science, Class of 2028 helper bot.
 Newest first. Each entry links to its pull request.
 
+## 2026-12-15
+
+### Added
+- **Redesigned class app** ([#13](https://github.com/NoneGS1/econ315-simplecalculator/pull/13)):
+  - Three tabs at the bottom: **Grades**, **Deadlines** and **Materials**. Tap a course to open its own page, and use Telegram's back button to return.
+  - Grades shows your predicted GPA, each course's grade with the final you need for the next grade, and deadlines due in the next 3 days.
+  - Each course page shows your grade on the university scale, a slider and a box for the final that move together, and the final needed for every grade (tap one to try it). The course's own deadlines and materials are at the bottom.
+  - Deadlines are grouped into Today, Tomorrow, Next 7 days and Later, with the time left and the course or topic. The tab shows how many are due within 3 days.
+  - The app follows Telegram's light or dark theme and colours, with haptic feedback and an **Add to Home Screen** shortcut.
+  - Your scores are also backed up in Telegram's storage on your phone, so they aren't lost if the app's web storage is cleared.
+- **Buttons into the app** ([#13](https://github.com/NoneGS1/econ315-simplecalculator/pull/13)):
+  - `/app` and `/pin_app` give Open app, Deadlines and Materials buttons. In a course's topic, there is also a button straight to that course.
+  - Deadline announcements and reminders have a button to the app's Deadlines tab.
+  - `/start` has an Open app button.
+- **Topic names in the deadline list** ([#13](https://github.com/NoneGS1/econ315-simplecalculator/pull/13)): `/deadlines` and the app show the topic each deadline belongs to. The bot learns a topic's name when `/deadline` is used in it, and when a topic is created or renamed.
+- **Bot description** ([#13](https://github.com/NoneGS1/econ315-simplecalculator/pull/13)): `/setup` fills in the text people see before they start the bot, if it's empty.
+
+### Changed
+- A score above 100 is now marked red and ignored until you fix it, instead of silently counting as 100 ([#13](https://github.com/NoneGS1/econ315-simplecalculator/pull/13)).
+
+### Fixed
+- "Quizs" is now "Quizzes" in the Programming 2 page ([#13](https://github.com/NoneGS1/econ315-simplecalculator/pull/13)).
+
 ## 2026-11-25
 
 ### Added

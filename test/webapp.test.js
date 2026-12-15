@@ -43,12 +43,14 @@ test("only deadlines from groups the user is in", async () => {
   const db = new DatabaseSync(":memory:");
   const store = new DeadlineStore({ exec: (q, ...p) => { const r = db.prepare(q).all(...p); return { toArray: () => r }; } });
   store.add({ chatId: -1001, threadId: 7, title: "Our HW", due: NOW + 86400e3, now: NOW });
+  store.setTopic(-1001, 7, "Game Theory");
   store.add({ chatId: -1002, title: "Other group's exam", due: NOW + 86400e3, now: NOW });
   store.add({ chatId: -1001, title: "Past", due: NOW - 60e3, now: NOW - 86400e3 });
   const api = async (method, p) => ({ status: p.chat_id === -1001 ? "member" : "left" });
   const list = await deadlinesForUser(api, store, 42, NOW);
   assert.deepEqual(list.map((d) => d.title), ["Our HW"]);
   assert.equal(list[0].link, "https://t.me/c/1/7");
+  assert.equal(list[0].topic, "Game Theory");
   assert.equal(topicLink(-1003803621408, null), "https://t.me/c/3803621408");
 });
 

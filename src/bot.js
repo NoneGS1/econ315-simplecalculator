@@ -2,9 +2,10 @@
 // throws TelegramError on failure; it is injected so the logic can be tested.
 
 import { InputError, compute, fmt, letterFor, parseNumbers, requiredFinal } from "../public/calc.js";
-import { COURSES } from "../public/courses.js";
-import { deadlineCommand, isAdmin } from "./deadlines.js";
+import { COURSES, courseFor } from "../public/courses.js";
+import { deadlineCommand, isAdmin, topicName } from "./deadlines.js";
 import { NEED_USAGE, SCORE_USAGE, esc, helpMessage, needReply, parseNeed, scoreReply, startMessage } from "./messages.js";
+import { appLink } from "./webapp.js";
 
 export class TelegramError extends Error {}
 
@@ -22,6 +23,14 @@ export const ADMIN_COMMANDS = [
   { command: "deadline_delete", description: "Remove a deadline: /deadline_delete id" },
   { command: "pin_app", description: "Post and pin an 'Open app' button in this topic", public: true },
 ];
+
+// The bot's profile texts: the description is shown in an empty chat with the
+// bot ("What can this bot do?"), the short one on its profile page.
+export const DESCRIPTION =
+  "Helper bot for the Economics & Data Science — Class of 2028 group chat.\n\n" +
+  "📱 The class app shows your grade and the final you need in every course, your predicted GPA, " +
+  "upcoming deadlines and course materials.\n\n🔒 The scores you enter stay on your phone.";
+export const SHORT_DESCRIPTION = "Grades, deadlines and course materials for Economics & Data Science, Class of 2028.";
 
 const HTML = { parse_mode: "HTML", link_preview_options: { is_disabled: true } };
 
@@ -68,13 +77,32 @@ export async function registerMenuButton(api, appUrl) {
   await api("setChatMenuButton", { menu_button: { type: "web_app", text: "App", web_app: { url: appUrl } } });
 }
 
+// Fills in the bot's description and short description, but only if they are
+// empty, so texts written in @BotFather are never overwritten.
+export async function registerProfile(api) {
+  const done = [];
+  if (!(await api("getMyDescription")).description) {
+    await api("setMyDescription", { description: DESCRIPTION });
+    done.push("description");
+  }
+  if (!(await api("getMyShortDescription")).short_description) {
+    await api("setMyShortDescription", { short_description: SHORT_DESCRIPTION });
+    done.push("short description");
+  }
+  return done.length ? `set ${done.join(" and ")}` : "kept";
+}
+
 // opts: { store, tz, appUrl, now } — store and tz are needed for deadlines.
 export async function handleUpdate(api, username, update, opts = {}) {
   if (update.inline_query) return onInline(api, username, update.inline_query);
   const msg =
     update.message ??
     Object.values(update).find((v) => v && typeof v === "object" && v.chat && typeof v.text === "string");
-  if (msg?.text?.startsWith("/")) return onCommand(api, username, msg, opts);
+  if (!msg) return;
+  // Remember forum topic names (new or renamed topics) for the deadline list.
+  const topic = msg.forum_topic_created?.name ?? msg.forum_topic_edited?.name;
+  if (topic && opts.store && msg.message_thread_id) return opts.store.setTopic(msg.chat.id, msg.message_thread_id, topic);
+  if (msg.text?.startsWith("/")) return onCommand(api, username, msg, opts);
 }
 
 function parseCommand(text, username) {
@@ -90,7 +118,6 @@ function replyFor(cmd, args) {
   if (cmd === "score") return args.trim() ? scoreReply(args) : esc(SCORE_USAGE);
   if (cmd === "need") return args.trim() ? needReply(args) : esc(NEED_USAGE);
   if (cmd === "help") return helpMessage();
-  if (cmd === "start") return startMessage();
   return null;
 }
 
@@ -118,18 +145,30 @@ export function materialsReply() {
 }
 
 const APP_TEXT =
-  "📱 <b>Class app</b>\nGrades and the final you need for every course, your GPA, and course materials. " +
-  "Nothing you enter leaves your phone.";
+  "📱 <b>Class app</b>\nYour grade and the final you need in every course, predicted GPA, " +
+  "deadlines and course materials. The scores you enter stay on your phone.";
 
-// web_app buttons only work in private chats; in groups, link to the bot's
-// main mini app instead (set up once in @BotFather).
-const appButton = (msg, username, appUrl) =>
-  msg.chat.type === "private" && appUrl
-    ? { text: "📱 Open app", web_app: { url: appUrl } }
-    : { text: "📱 Open app", url: `https://t.me/${username}?startapp` };
+// A button that opens the mini app, optionally on one page ("deadlines",
+// "materials" or a course id). web_app buttons only work in private chats; in
+// groups, link to the bot's main mini app instead (set up once in @BotFather).
+function openButton(text, msg, username, appUrl, page) {
+  if (msg.chat.type === "private" && appUrl) {
+    return { text, web_app: { url: page ? `${appUrl}?page=${page}` : appUrl } };
+  }
+  return { text, url: appLink(username, page) };
+}
 
-function appReply(msg, username, appUrl) {
-  return { text: APP_TEXT, markup: { inline_keyboard: [[appButton(msg, username, appUrl)]] } };
+// "Open app" plus shortcuts to Deadlines and Materials. In a course's topic,
+// there is also a button straight to that course.
+export function appKeyboard(msg, username, appUrl) {
+  const course = courseFor(topicName(msg));
+  const btn = (text, page) => openButton(text, msg, username, appUrl, page);
+  return {
+    inline_keyboard: [
+      [btn("📱 Open app"), ...(course ? [btn(`${course.emoji} ${course.short}`, course.id)] : [])],
+      [btn("🗓 Deadlines", "deadlines"), btn("📚 Materials", "materials")],
+    ],
+  };
 }
 
 // Admins: post a public "Open app" message in this topic and pin it, as a
@@ -142,7 +181,7 @@ async function pinApp(api, username, msg) {
     ...topicOf(msg),
     text: APP_TEXT,
     ...HTML,
-    reply_markup: { inline_keyboard: [[appButton(msg, username)]] },
+    reply_markup: appKeyboard(msg, username),
   });
   await tryCall(api, "deleteMessage", { chat_id: msg.chat.id, message_id: msg.message_id });
   const pinned = await tryCall(api, "pinChatMessage", {
@@ -156,15 +195,27 @@ async function onCommand(api, username, msg, opts) {
   if (!parsed) return;
   const [cmd, args] = parsed;
 
+  const isPrivate = msg.chat.type === "private";
   let reply;
-  if (["deadline", "deadlines", "deadline_delete"].includes(cmd)) {
+  if (cmd === "deadlines" && isPrivate && opts.appUrl) {
+    reply = {
+      text: "🗓 The app shows the deadlines of every class group you're in.",
+      markup: { inline_keyboard: [[openButton("🗓 Open deadlines", msg, username, opts.appUrl, "deadlines")]] },
+    };
+  } else if (["deadline", "deadlines", "deadline_delete"].includes(cmd)) {
     if (!opts.store) return;
-    const out = await deadlineCommand(cmd, args, msg, { api, store: opts.store, tz: opts.tz, now: opts.now });
+    const out = await deadlineCommand(cmd, args, msg, { api, store: opts.store, tz: opts.tz, now: opts.now, username });
     if (!out) return;
-    if (out.public) return api("sendMessage", { chat_id: msg.chat.id, ...topicOf(msg), text: out.public, ...HTML });
-    reply = { text: out.private };
+    if (out.public) {
+      return api("sendMessage", {
+        chat_id: msg.chat.id, ...topicOf(msg), text: out.public, ...HTML, ...markup({ markup: out.markup }),
+      });
+    }
+    reply = { text: out.private, markup: out.markup };
   } else if (cmd === "app" || cmd === "calc") { // /calc: old name, still works
-    reply = appReply(msg, username, opts.appUrl);
+    reply = { text: APP_TEXT, markup: appKeyboard(msg, username, opts.appUrl) };
+  } else if (cmd === "start") {
+    reply = { text: startMessage(), markup: { inline_keyboard: [[openButton("📱 Open app", msg, username, opts.appUrl)]] } };
   } else if (cmd === "pin_app") {
     reply = await pinApp(api, username, msg);
     if (!reply) return;
@@ -176,7 +227,7 @@ async function onCommand(api, username, msg, opts) {
     reply = { text };
   }
 
-  if (msg.chat.type === "private") {
+  if (isPrivate) {
     return api("sendMessage", { chat_id: msg.chat.id, text: reply.text, ...HTML, ...markup(reply) });
   }
   return replyPrivatelyInGroup(api, username, msg, reply);

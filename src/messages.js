@@ -120,15 +120,16 @@ export const needReply = (args) =>
 
 export const startMessage = () =>
   "👋 I'm a helper bot for the <b>Economics &amp; Data Science — Class of 2028</b> group chat.\n\n" +
-  "Send /help to see what I can do.";
+  "Open the class app below, or send /help to see what else I can do.";
 
 export const helpMessage = () =>
   [
     "📱 <b>/app</b> opens the class app:",
     "• your grade and the final you need, for every course",
     "• predicted GPA",
-    "• course materials, syllabuses and professors' channels",
     "• upcoming deadlines",
+    "• course materials, syllabuses and professors' links",
+    "In a course's topic, /app also gives you a button straight to that course.",
     "",
     "Shortcuts in chat: <code>/score 72 85 10</code> · <code>/need A 70 20</code> · /materials · /deadlines",
     "",

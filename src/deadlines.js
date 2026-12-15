@@ -2,6 +2,7 @@
 
 import { InputError } from "../public/calc.js";
 import { DEADLINE_USAGE, formatDate, parseDeadline, timeLeft } from "./time.js";
+import { appLink } from "./webapp.js";
 
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const tzName = (tz) => tz.split("/").pop().replace(/_/g, " ");
@@ -16,9 +17,19 @@ export async function isAdmin(api, msg) {
   }
 }
 
+// Name of the forum topic a message was sent in, or null. Telegram attaches
+// the topic's first message (forum_topic_created) as reply_to_message, unless
+// the message is a reply to something else.
+export const topicName = (msg) =>
+  (msg.is_topic_message && msg.reply_to_message?.forum_topic_created?.name) || null;
+
+// A button that opens the mini app on its Deadlines page.
+const deadlinesButton = (username, text) =>
+  username ? { inline_keyboard: [[{ text, url: appLink(username, "deadlines") }]] } : undefined;
+
 // Returns { public: text } to post in the topic, or { private: text } to show
-// only to the sender.
-export async function deadlineCommand(cmd, args, msg, { api, store, tz, now = Date.now() }) {
+// only to the sender; either may come with `markup` (an inline keyboard).
+export async function deadlineCommand(cmd, args, msg, { api, store, tz, now = Date.now(), username }) {
   const inGroup = msg.chat.type !== "private";
 
   if (cmd === "deadlines") {
@@ -28,9 +39,12 @@ export async function deadlineCommand(cmd, args, msg, { api, store, tz, now = Da
     return {
       private: [
         "🗓 <b>Upcoming deadlines</b>",
-        ...list.map((d) => `\n<b>${esc(d.title)}</b>\n${formatDate(tz, d.due)} · ${timeLeft(d.due, now)} · <code>#${d.id}</code>`),
+        ...list.map((d) =>
+          `\n<b>${esc(d.title)}</b>${d.topic ? ` · ${esc(d.topic)}` : ""}\n` +
+          `${formatDate(tz, d.due)} · ${timeLeft(d.due, now)} · <code>#${d.id}</code>`),
         `\n<i>Times are ${esc(tzName(tz))} time.</i>`,
       ].join("\n"),
+      markup: deadlinesButton(username, "🗓 Open in the app"),
     };
   }
 
@@ -41,19 +55,19 @@ export async function deadlineCommand(cmd, args, msg, { api, store, tz, now = Da
   if (cmd === "deadline") {
     try {
       const { due, title } = parseDeadline(args, tz, now);
-      const id = await store.add({
-        chatId: msg.chat.id,
-        threadId: msg.chat.is_forum && msg.message_thread_id ? msg.message_thread_id : null,
-        title, due, createdBy: msg.from?.id ?? null, now,
-      });
+      const threadId = msg.chat.is_forum && msg.message_thread_id ? msg.message_thread_id : null;
+      const topic = topicName(msg);
+      if (threadId && topic) await store.setTopic(msg.chat.id, threadId, topic);
+      const id = await store.add({ chatId: msg.chat.id, threadId, title, due, createdBy: msg.from?.id ?? null, now });
       return {
         public: [
           "📌 <b>New deadline</b>",
           `<b>${esc(title)}</b>`,
           `🗓 ${formatDate(tz, due)} (${esc(tzName(tz))} time) · ${timeLeft(due, now)}`,
           "",
-          `<i>I'll remind you 3 days, 1 day and 3 hours before. All deadlines: /deadlines · id <code>#${id}</code></i>`,
+          `<i>I'll remind this topic 3 days, 1 day and 3 hours before. id <code>#${id}</code></i>`,
         ].join("\n"),
+        markup: deadlinesButton(username, "🗓 All deadlines"),
       };
     } catch (e) {
       if (e instanceof InputError) return { private: `⚠️ ${esc(e.message)}` };
@@ -72,5 +86,17 @@ export async function deadlineCommand(cmd, args, msg, { api, store, tz, now = Da
 
 export const reminderText = (d, tz) =>
   `⏰ <b>${esc(d.title)}</b> is due ${d.label}\n🗓 ${formatDate(tz, d.due)} (${esc(tzName(tz))} time)`;
+
+// The reminder message for one deadline, ready for sendMessage.
+export function reminderMessage(d, tz, username) {
+  const markup = deadlinesButton(username, "🗓 All deadlines");
+  return {
+    chat_id: d.chat_id,
+    ...(d.thread_id ? { message_thread_id: d.thread_id } : {}),
+    text: reminderText(d, tz),
+    parse_mode: "HTML",
+    ...(markup ? { reply_markup: markup } : {}),
+  };
+}
 
 export { DEADLINE_USAGE };

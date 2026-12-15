@@ -1,0 +1,693 @@
+// Class app: predicted grades, the final you need, GPA, deadlines and course
+// materials. Scores are calculated and saved on the student's device only.
+
+import { fmt } from "/calc.js";
+import { COURSES, GRADES, courseFor, courseTotal, finalNeeded, gpa, letterFor } from "/courses.js";
+
+// ---- Telegram ---------------------------------------------------------------
+const tg = window.Telegram?.WebApp;
+const inTg = document.documentElement.hasAttribute("data-tg"); // set in index.html
+const can = (version) => inTg && !!tg.isVersionAtLeast?.(version);
+const attempt = (fn) => {
+  try {
+    return fn();
+  } catch {
+    return undefined; // not available in this Telegram version
+  }
+};
+const haptic = {
+  select: () => can("6.1") && attempt(() => tg.HapticFeedback.selectionChanged()),
+  tap: () => can("6.1") && attempt(() => tg.HapticFeedback.impactOccurred("light")),
+  done: () => can("6.1") && attempt(() => tg.HapticFeedback.notificationOccurred("success")),
+};
+
+// ---- saved scores (this device only) -----------------------------------------
+const KEY = "grades-v2";
+const blank = () => ({ values: {}, final: 70 });
+let state;
+
+const score = (v) => (typeof v === "number" && v >= 0 && v <= 100 ? v : null);
+
+// Takes saved data (possibly from an older version) and keeps only valid scores.
+function adopt(saved = {}) {
+  state = { ungraded: 100, courses: {}, savedAt: 0, ...saved };
+  delete state.tab; // older versions remembered the open tab
+  if (state.ungraded !== 0) state.ungraded = 100;
+  if (!state.courses || typeof state.courses !== "object") state.courses = {};
+  for (const c of COURSES) {
+    const old = state.courses[c.id] ?? {};
+    const values = {};
+    for (const p of c.parts) {
+      const v = old.values?.[p.key];
+      if (p.count) values[p.key] = Array.from({ length: p.count }, (_, i) => score(Array.isArray(v) ? v[i] : null));
+      else values[p.key] = score(v);
+    }
+    state.courses[c.id] = { values, final: score(old.final) ?? 70 };
+  }
+}
+
+function loadLocal() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(KEY) || "null");
+    if (saved) return saved;
+    const old = JSON.parse(localStorage.getItem("scores") || "null"); // the first version of the app
+    if (old) return { courses: { gt: { values: { midterm: old.midterm, bonus: old.bonus }, final: old.final } } };
+  } catch {}
+  return undefined;
+}
+adopt(loadLocal());
+
+// Telegram's DeviceStorage (Bot API 9.0) keeps a copy on the device that
+// survives Telegram clearing its web cache. It never leaves the device either.
+const device = can("9.0") ? tg.DeviceStorage : null;
+let backupTimer, pendingBackup;
+const flushBackup = () => {
+  clearTimeout(backupTimer);
+  if (device && pendingBackup) attempt(() => device.setItem(KEY, pendingBackup));
+  pendingBackup = null;
+};
+
+function save() {
+  state.savedAt = Date.now();
+  const json = JSON.stringify(state);
+  try {
+    localStorage.setItem(KEY, json);
+  } catch {}
+  if (!device) return;
+  pendingBackup = json;
+  clearTimeout(backupTimer);
+  backupTimer = setTimeout(flushBackup, 400);
+}
+addEventListener("pagehide", flushBackup);
+document.addEventListener("visibilitychange", () => document.hidden && flushBackup());
+
+// If the WebView's own storage was wiped, restore the newer copy.
+function restoreFromDevice() {
+  attempt(() => device.getItem(KEY, (err, value) => {
+    if (err || !value) return;
+    try {
+      const saved = JSON.parse(value);
+      if ((saved.savedAt ?? 0) <= (state.savedAt ?? 0)) return;
+      adopt(saved);
+      try {
+        localStorage.setItem(KEY, value);
+      } catch {}
+      render({ animate: false });
+    } catch {}
+  }));
+}
+
+// ---- helpers ------------------------------------------------------------------
+const $ = (sel, root = document) => root.querySelector(sel);
+const esc = (t) => String(t).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
+const show = (v) => (v === null || v === undefined ? "" : v);
+const filled = (v) => v !== null && v !== undefined;
+const DAY = 864e5;
+
+const ICONS = {
+  cap: '<path d="M22 9 12 4 2 9l10 5 10-5Z"/><path d="M6 11.2V16c1.8 1.5 3.8 2.2 6 2.2s4.2-.7 6-2.2v-4.8"/><path d="M22 9v5.5"/>',
+  calendar: '<rect x="3" y="4.5" width="18" height="16.5" rx="3"/><path d="M8 2.5v4M16 2.5v4M3 10h18"/>',
+  book: '<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>',
+  folder: '<path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2.5h7.5A2.5 2.5 0 0 1 21 10v7.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5Z"/>',
+  doc: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M9 13h6M9 17h6"/>',
+  send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.4 2.6 3.6 5.6 3.6 9s-1.2 6.4-3.6 9c-2.4-2.6-3.6-5.6-3.6-9S9.6 5.6 12 3Z"/>',
+  sheet: '<rect x="3" y="3" width="18" height="18" rx="2.5"/><path d="M3 9h18M3 15h18M9 3v18"/>',
+  phone: '<rect x="6" y="2" width="12" height="20" rx="3"/><path d="M12 8.5v6M9 11.5h6"/>',
+  lock: '<rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/>',
+  chevron: '<path d="m9 6 6 6-6 6"/>',
+  back: '<path d="m15 5-7 7 7 7"/>',
+};
+const icon = (name, cls = "") =>
+  `<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
+const chevron = icon("chevron", "chev");
+
+// Grade colors: A green, B blue, C amber, D orange, F red.
+const family = (letter) => ({ "A+": "a", A: "a", "B+": "b", B: "b", "C+": "c", C: "c", D: "d" })[letter] ?? "f";
+const badge = (letter, size = "") => `<div class="badge ${size} g-${family(letter)}">${letter}</div>`;
+const points = (p) => p.toFixed(2).replace(/0$/, ""); // 4.0, 3.5, 2.75
+
+// Number typed by the student: { ok, v } (v is null when the field is empty).
+function readNum(text) {
+  const t = String(text).trim().replace(",", ".").replace(/%$/, "");
+  if (!t) return { ok: true, v: null };
+  const v = Number(t);
+  return Number.isFinite(v) && v >= 0 && v <= 100 ? { ok: true, v } : { ok: false };
+}
+
+// ---- grade math for the saved scores ------------------------------------------
+const scoresOf = (c) => state.courses[c.id];
+const totalOf = (c, final = scoresOf(c).final) => courseTotal(c, scoresOf(c).values, final, state.ungraded);
+const neededFor = (c, min) => finalNeeded(c, scoresOf(c).values, min, state.ungraded);
+const hasScores = (c) =>
+  c.parts.some((p) => !p.bonus && (p.count ? (scoresOf(c).values[p.key] ?? []).some(filled) : filled(scoresOf(c).values[p.key])));
+
+// The grade just above the predicted one and the final it needs
+// ({ next, need }, need null if out of reach), or null at the top grade.
+function nextGrade(c, total = totalOf(c)) {
+  const i = GRADES.indexOf(letterFor(total));
+  return i > 0 ? { next: GRADES[i - 1], need: neededFor(c, GRADES[i - 1].min) } : null;
+}
+
+// Grade bands from F (0–40) up to A+ (93–100), for the scale under the result.
+const BANDS = [...GRADES].reverse().map((g, i, all) => ({ ...g, to: all[i + 1]?.min ?? 100 }));
+
+// ---- deadlines (from the bot; needs Telegram's signed init data) ---------------
+let deadlinesPromise;
+function loadDeadlines() {
+  if (!tg?.initData) return Promise.resolve({ error: "Open the app from Telegram to see your class deadlines." });
+  deadlinesPromise ??= fetch("/api/deadlines", { headers: { "X-Telegram-Init-Data": tg.initData } })
+    .then(async (res) => (res.ok ? res.json() : { error: (await res.json().catch(() => ({}))).error || "Couldn't load deadlines." }))
+    .catch(() => ({ error: "Couldn't load deadlines. Check your connection." }));
+  return deadlinesPromise;
+}
+
+// Runs `fn` with the deadlines, unless the page changed in the meantime.
+let renderId = 0;
+function whenDeadlines(fn) {
+  const id = renderId;
+  loadDeadlines().then((r) => id === renderId && fn(r));
+}
+
+const tzName = (tz) => tz.split("/").pop().replace(/_/g, " ");
+const fmtIn = (tz, opts) => new Intl.DateTimeFormat("en-GB", { timeZone: tz, ...opts });
+const dayKey = (tz, ms) => new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(ms);
+
+// "Today, 23:59", "Tomorrow, 18:00", "Fri, 23:59" within a week, else "Tue 5 Jan, 23:59".
+function dueText(tz, due, now = Date.now()) {
+  const time = fmtIn(tz, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(due);
+  const key = dayKey(tz, due);
+  if (key === dayKey(tz, now)) return `Today, ${time}`;
+  if (key === dayKey(tz, now + DAY)) return `Tomorrow, ${time}`;
+  if (due - now < 6 * DAY) return `${fmtIn(tz, { weekday: "short" }).format(due)}, ${time}`;
+  return `${fmtIn(tz, { weekday: "short", day: "numeric", month: "short" }).format(due)}, ${time}`;
+}
+
+function timeLeft(due, now = Date.now()) {
+  const mins = Math.max(0, Math.round((due - now) / 6e4));
+  const d = Math.floor(mins / 1440), h = Math.floor((mins % 1440) / 60), m = mins % 60;
+  const text = d >= 3 ? `${d}d` : d ? `${d}d ${h}h` : h >= 3 ? `${h}h` : h ? `${h}h ${m}m` : `${m}m`;
+  return { text, urgency: mins < 1440 ? "soon" : mins < 3 * 1440 ? "near" : "" };
+}
+
+// One deadline: time left, title, course (or topic) and when it's due.
+// `timeOnly` drops the day, for lists already grouped under Today/Tomorrow.
+function deadlineRow(d, tz, { timeOnly = false, tag = true } = {}) {
+  const course = tag ? courseFor(d.title, d.topic) : null;
+  const label = course ? `${course.emoji} ${course.short}` : tag && d.topic ? `# ${d.topic}` : "";
+  const when = timeOnly ? dueText(tz, d.due).split(", ").pop() : dueText(tz, d.due);
+  const left = timeLeft(d.due);
+  return `<a class="row" href="${esc(d.link)}" data-link>
+      <div class="due ${left.urgency}"><b>${left.text}</b><small>left</small></div>
+      <div class="body"><div class="t">${esc(d.title)}</div>
+        <div class="s">${label ? `<span class="tag">${esc(label)}</span> · ` : ""}${when}</div></div>
+      ${chevron}</a>`;
+}
+
+// Today, Tomorrow, Next 7 days, Later (dates in the group's time zone).
+function groupDeadlines(list, tz, now = Date.now()) {
+  const today = dayKey(tz, now), tomorrow = dayKey(tz, now + DAY);
+  const groups = [["Today", []], ["Tomorrow", []], ["Next 7 days", []], ["Later", []]];
+  for (const d of list) {
+    const key = dayKey(tz, d.due);
+    groups[key === today ? 0 : key === tomorrow ? 1 : d.due - now < 7 * DAY ? 2 : 3][1].push(d);
+  }
+  return groups.filter(([, items]) => items.length);
+}
+
+const dueSoon = (r) => (r.deadlines ?? []).filter((d) => d.due - Date.now() < 3 * DAY);
+
+// ---- materials ----------------------------------------------------------------
+const LINK_KINDS = {
+  channel: { tile: "channel", icon: "send", sub: (l) => `@${l.url.split("/").pop()} on Telegram`, title: (l) => l.label.split(" · ")[0] },
+  sheet: { tile: "sheet", icon: "sheet", sub: () => "Google Sheets", title: (l) => l.label },
+  site: { tile: "site", icon: "globe", sub: (l) => new URL(l.url).hostname, title: (l) => l.label },
+};
+const kindOf = (url) =>
+  url.startsWith("https://t.me/") ? "channel" : url.startsWith("https://docs.google.com/spreadsheets/") ? "sheet" : "site";
+
+function materialRows(c) {
+  const row = (tile, ic, title, sub, url) => `<a class="row" href="${esc(url)}" data-link>
+      <div class="tile ${tile}">${icon(ic)}</div>
+      <div class="body"><div class="t">${esc(title)}</div><div class="s">${esc(sub)}</div></div>
+      ${chevron}</a>`;
+  return [
+    c.materialsByProfessor
+      ? row("drive", "folder", "Professor's Drive", "Course files from the professor", c.materials)
+      : row("drive", "folder", "Class Drive", "Kept up to date by classmates", c.materials),
+    row("doc", "doc", "Syllabus", "Post in the class group", c.syllabus),
+    ...(c.links ?? []).map((l) => {
+      const k = LINK_KINDS[kindOf(l.url)];
+      return row(k.tile, k.icon, k.title(l), k.sub(l), l.url);
+    }),
+  ].join("");
+}
+
+// ---- navigation ---------------------------------------------------------------
+const view = $("#view");
+const tabbar = $("#tabbar");
+const TABS = [
+  ["grades", "Grades", "cap"],
+  ["deadlines", "Deadlines", "calendar"],
+  ["materials", "Materials", "book"],
+];
+const nav = { tab: "grades", course: null };
+const scrollMemory = {};
+let soonCount = 0;
+
+function go(next) {
+  const from = { ...nav };
+  if (!from.course) scrollMemory[from.tab] = scrollY;
+  Object.assign(nav, next);
+  render();
+  // Coming back from a course returns to the same place in the list (again on
+  // the next frame, once the deadlines below the list are back in place).
+  const y = from.course && !nav.course ? scrollMemory[nav.tab] ?? 0 : 0;
+  scrollTo(0, y);
+  if (y) requestAnimationFrame(() => scrollTo(0, y));
+}
+
+function render({ animate = true } = {}) {
+  renderId++;
+  const course = COURSES.find((c) => c.id === nav.course);
+  view.className = `view ${course ? "detail" : nav.tab}`;
+  if (course) renderCourse(course);
+  else if (nav.tab === "deadlines") renderDeadlines();
+  else if (nav.tab === "materials") renderMaterials();
+  else renderGrades();
+  if (animate) {
+    void view.offsetWidth; // restart the entrance animation
+    view.classList.add("enter");
+  }
+  renderTabbar();
+  applyChrome();
+}
+
+function renderTabbar() {
+  tabbar.hidden = !!nav.course;
+  tabbar.innerHTML = TABS.map(([id, label, ic]) => `
+    <button class="tab" data-tab="${id}"${nav.tab === id ? ' aria-current="page"' : ""}>
+      ${icon(ic)}<span>${label}</span>
+      ${id === "deadlines" && soonCount ? `<i class="dot" title="Due within 3 days">${soonCount}</i>` : ""}
+    </button>`).join("");
+}
+
+tabbar.addEventListener("click", (e) => {
+  const id = e.target.closest("[data-tab]")?.dataset.tab;
+  if (!id) return;
+  if (id === nav.tab && !nav.course) return scrollTo({ top: 0, behavior: "smooth" });
+  haptic.select();
+  go({ tab: id, course: null });
+});
+
+// Telegram's back button (top left) leaves a course page; Android's back key too.
+function applyChrome() {
+  if (!inTg) return;
+  if (can("6.1")) attempt(() => (nav.course ? tg.BackButton.show() : tg.BackButton.hide()));
+  if (can("7.10")) {
+    const bar = tg.themeParams?.section_bg_color || tg.themeParams?.bg_color;
+    attempt(() => tg.setBottomBarColor(nav.course ? "secondary_bg_color" : bar || "bg_color"));
+  }
+}
+
+// Links: t.me links stay inside Telegram, others open in the browser.
+document.addEventListener("click", (e) => {
+  const a = e.target.closest("a[data-link]");
+  if (a) {
+    e.preventDefault();
+    haptic.tap();
+    if (!inTg) return void window.open(a.href, "_blank", "noopener");
+    return void attempt(() => (a.href.startsWith("https://t.me/") ? tg.openTelegramLink(a.href) : tg.openLink(a.href)));
+  }
+  const action = e.target.closest("[data-action]")?.dataset.action;
+  if (action === "back") go({ course: null });
+  if (action === "home") attempt(() => tg.addToHomeScreen());
+  const goTab = e.target.closest("[data-go-tab]")?.dataset.goTab;
+  if (goTab) {
+    haptic.select();
+    go({ tab: goTab, course: null });
+  }
+  const course = e.target.closest("[data-course]")?.dataset.course;
+  if (course) {
+    haptic.tap();
+    go({ course });
+  }
+});
+
+addEventListener("scroll", () => $("#topbar")?.classList.toggle("stuck", scrollY > 2), { passive: true });
+
+// ---- Grades tab -----------------------------------------------------------------
+const RING = 2 * Math.PI * 32;
+
+function courseRow(c, totals) {
+  if (!hasScores(c)) {
+    return `<button class="row course" data-course="${c.id}">
+        <div class="badge empty">–</div>
+        <div class="body"><div class="t">${c.short}</div><div class="s">Add your scores</div></div>
+        ${chevron}</button>`;
+  }
+  const t = (totals[c.id] = totalOf(c));
+  const g = letterFor(t);
+  const n = nextGrade(c, t);
+  const next = !n ? '<span class="muted">Top grade</span>'
+    : n.need === null ? `<small>${n.next.letter}</small><span class="muted">out of reach</span>`
+    : `<small>${n.next.letter} needs</small><b>${fmt(n.need)}</b>`;
+  return `<button class="row course" data-course="${c.id}">
+      ${badge(g.letter)}
+      <div class="body"><div class="t">${c.short}</div><div class="s">${fmt(t)} with ${fmt(scoresOf(c).final)} on the final</div></div>
+      <div class="next">${next}</div>
+      ${chevron}</button>`;
+}
+
+function renderGrades() {
+  const name = inTg ? tg.initDataUnsafe?.user?.first_name : null;
+  const totals = {};
+  const rows = COURSES.map((c) => courseRow(c, totals)).join("");
+  const g = gpa(totals);
+  const counted = COURSES.filter((c) => c.id in totals);
+  const credits = counted.reduce((s, c) => s + c.credits, 0);
+  const summary = g === null
+    ? `<section class="card welcome">
+        <div class="big-emoji">🎓</div>
+        <div><b>See where you stand</b>
+          <p>Add your scores in a course to see your predicted grade, the final you need for each grade, and your GPA.</p></div>
+      </section>`
+    : `<section class="card gpa">
+        <div class="ring"><svg viewBox="0 0 76 76" aria-hidden="true"><circle class="bg" cx="38" cy="38" r="32"/>
+          <circle class="fg" cx="38" cy="38" r="32" stroke-dasharray="${((g / 4.5) * RING).toFixed(1)} ${RING.toFixed(1)}"/></svg>
+          <b>${fmt(g)}</b></div>
+        <div><div class="label">Predicted GPA</div>
+          <div class="meta">${counted.length} of ${COURSES.length} courses · ${credits} credits</div>
+          <div class="meta">Out of 4.5, with your expected finals</div></div>
+      </section>`;
+
+  view.innerHTML = `
+    <header class="page-head">
+      <h1 class="title">${name ? `Hi, ${esc(name)} 👋` : "Grades"}</h1>
+      <p class="subtitle">Economics &amp; Data Science ’28 · Fall 2026</p>
+    </header>
+    ${summary}
+    <h2 class="section-head">Courses${g === null ? "" : '<span class="aside">Next grade</span>'}</h2>
+    <section class="card list badges">${rows}</section>
+    <p class="note">Not graded yet counts as ${state.ungraded ? "full marks" : "zero"}. You can change this in any course.</p>
+    <div id="soon"></div>
+    <div id="home-screen">${homeScreenRow()}</div>
+    <p class="foot">${icon("lock")} Your scores are saved only on this device.</p>`;
+
+  whenDeadlines((r) => {
+    const soon = dueSoon(r).slice(0, 3);
+    if (!soon.length) return;
+    $("#soon").innerHTML = `<h2 class="section-head">Due soon<button data-go-tab="deadlines">All deadlines</button></h2>
+      <section class="card list deadlines">${soon.map((d) => deadlineRow(d, r.tz)).join("")}</section>`;
+  });
+}
+
+// "Add to Home Screen" (Bot API 8.0), offered only when the icon isn't there yet.
+let homeStatus = null;
+const homeScreenRow = () => homeStatus !== "missed" ? "" : `
+  <section class="card list icons"><button class="row" data-action="home">
+    <div class="tile home">${icon("phone")}</div>
+    <div class="body"><div class="t">Add to Home Screen</div><div class="s">Open the class app in one tap</div></div>
+    ${chevron}</button></section>`;
+if (can("8.0")) {
+  attempt(() => tg.checkHomeScreenStatus((status) => {
+    homeStatus = status;
+    const box = $("#home-screen");
+    if (box) box.innerHTML = homeScreenRow();
+  }));
+  attempt(() => tg.onEvent("homeScreenAdded", () => {
+    homeStatus = "added";
+    haptic.done();
+    const box = $("#home-screen");
+    if (box) box.innerHTML = "";
+  }));
+}
+
+// ---- Deadlines tab ---------------------------------------------------------------
+const emptyState = (emoji, title, text) =>
+  `<section class="card empty-state"><div class="big-emoji">${emoji}</div><b>${title}</b><p>${text}</p></section>`;
+const skeleton = `<section class="card list deadlines skeleton">${`<div class="row"><div class="due"></div>
+  <div class="body"><div class="bar-sk" style="width:68%"></div><div class="bar-sk" style="width:42%;margin-top:9px"></div></div></div>`.repeat(3)}</section>`;
+
+function renderDeadlines() {
+  view.innerHTML = `
+    <header class="page-head"><h1 class="title">Deadlines</h1>
+      <p class="subtitle" id="dl-sub">From your class groups</p></header>
+    <div id="dl-body">${skeleton}</div>`;
+  whenDeadlines((r) => {
+    const body = $("#dl-body");
+    if (r.error) return void (body.innerHTML = emptyState("🔒", "Can't show deadlines here", esc(r.error)));
+    $("#dl-sub").textContent = `From your class groups · ${tzName(r.tz)} time`;
+    if (!r.deadlines.length) {
+      return void (body.innerHTML = emptyState("🎉", "No upcoming deadlines", "Admins add them with /deadline in the group."));
+    }
+    body.innerHTML = groupDeadlines(r.deadlines, r.tz).map(([label, items]) => `
+      <h2 class="section-head">${label}<span class="aside">${items.length}</span></h2>
+      <section class="card list deadlines">${items.map((d) => deadlineRow(d, r.tz, { timeOnly: label === "Today" || label === "Tomorrow" })).join("")}</section>`)
+      .join("") + '<p class="note">Tap a deadline to open its topic in the group. The bot reminds that topic 3 days, 1 day and 3 hours before.</p>';
+  });
+}
+
+// ---- Materials tab ------------------------------------------------------------------
+function renderMaterials() {
+  view.innerHTML = `
+    <header class="page-head"><h1 class="title">Materials</h1>
+      <p class="subtitle">Drive folders, syllabuses and the professors' links</p></header>
+    ${COURSES.map((c) => `
+      <h2 class="section-head">${c.emoji} ${c.short}<span class="aside">${c.code}</span></h2>
+      <section class="card list icons">${materialRows(c)}</section>`).join("")}`;
+}
+
+// ---- one course -----------------------------------------------------------------------
+const plural = (label) => (label.endsWith("z") ? `${label}zes` : `${label}s`);
+
+function partField(p, s) {
+  const weight = p.bonus ? '<span class="w">in %</span>' : `<span class="w">${p.weight}%${p.best ? ` · best ${p.best} of ${p.count}` : ""}</span>`;
+  if (p.count) {
+    const items = Array.from({ length: p.count }, (_, i) => `<label>${i + 1}
+        <input class="num" inputmode="decimal" enterkeyhint="next" data-part="${p.key}" data-i="${i}" placeholder="–"
+          value="${show(s.values[p.key]?.[i])}" aria-label="${p.label} ${i + 1}"></label>`).join("");
+    return `<div class="group"><div class="head">${plural(p.label)}${weight}</div><div class="items">${items}</div></div>`;
+  }
+  return `<div class="field"><label for="f-${p.key}">${p.label}${weight}</label>
+      <input class="num" id="f-${p.key}" inputmode="decimal" enterkeyhint="next" data-part="${p.key}"
+        placeholder="${p.bonus ? "0" : "–"}" value="${show(s.values[p.key])}"></div>`;
+}
+
+function renderCourse(c) {
+  const s = scoresOf(c);
+  view.innerHTML = `
+    <header class="topbar" id="topbar">
+      ${inTg ? "" : `<button class="back" data-action="back" aria-label="Back">${icon("back")}</button>`}
+      <div class="name"><b>${c.emoji} ${c.short}</b><small>${c.code} · ${c.credits} credits</small></div>
+      <div id="pill"></div>
+    </header>
+
+    <h2 class="section-head">Your scores<button data-action="clear">Clear</button></h2>
+    <section class="card">
+      ${c.parts.map((p) => partField(p, s)).join("")}
+      <div class="setting"><span>Not graded yet counts as</span>
+        <span class="seg" role="group" aria-label="Not graded yet counts as">
+          <button data-ungraded="100" aria-pressed="${state.ungraded === 100}">Full marks</button>
+          <button data-ungraded="0" aria-pressed="${state.ungraded === 0}">Zero</button>
+        </span></div>
+    </section>
+
+    <h2 class="section-head">Predicted grade</h2>
+    <section class="card" aria-live="polite">
+      <div class="res-top">
+        <div id="r-badge"></div>
+        <div>
+          <div class="res-total"><b id="r-total"></b> <span>/ 100</span></div>
+          <div class="res-line"><b id="r-points"></b> grade points</div>
+          <div class="res-line"><b id="r-secured"></b> secured before the final</div>
+        </div>
+      </div>
+      <div class="scale">
+        <div class="bands">${BANDS.map((b) => `<i class="g-${family(b.letter)}" data-band="${b.letter}" style="flex:${b.to - b.min}"></i>`).join("")}</div>
+        <div class="marker" id="marker"></div>
+      </div>
+      <div class="scale-labels">${BANDS.map((b) =>
+        `<span class="g-${family(b.letter)}" data-label="${b.letter}" style="left:${(b.min + b.to) / 2}%">${b.letter}</span>`).join("")}</div>
+      <div class="final-row">
+        <label for="final-n">Final exam <span class="w">${c.finalWeight}%</span></label>
+        <input class="num" id="final-n" inputmode="decimal" enterkeyhint="done" value="${fmt(s.final)}">
+      </div>
+      <input class="slider" id="final" type="range" min="0" max="100" step="0.5" value="${s.final}" aria-label="Expected final exam score">
+      <div class="hint-line" id="r-next"></div>
+    </section>
+
+    <h2 class="section-head">Final exam needed<span class="aside">Tap one to try it</span></h2>
+    <section class="card list needs" id="needs"></section>
+    ${c.note ? `<p class="note">${c.note}</p>` : ""}
+
+    <div id="course-deadlines"></div>
+
+    <h2 class="section-head">Materials</h2>
+    <section class="card list icons">${materialRows(c)}</section>`;
+
+  // Scores
+  const inputs = [...view.querySelectorAll("[data-part]")];
+  const stored = (input) => {
+    const { part, i } = input.dataset;
+    return i === undefined ? s.values[part] : s.values[part]?.[+i];
+  };
+  for (const [n, input] of inputs.entries()) {
+    input.addEventListener("input", () => {
+      const r = readNum(input.value);
+      input.classList.toggle("bad", !r.ok);
+      if (!r.ok) return;
+      const { part, i } = input.dataset;
+      if (i === undefined) s.values[part] = r.v;
+      else (s.values[part] ??= [])[+i] = r.v;
+      update(c);
+    });
+    input.addEventListener("blur", () => {
+      if (!input.classList.contains("bad")) return;
+      input.classList.remove("bad");
+      input.value = show(stored(input));
+    });
+    input.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      if (inputs[n + 1]) inputs[n + 1].focus();
+      else input.blur();
+    });
+  }
+  for (const b of view.querySelectorAll("[data-ungraded]")) {
+    b.addEventListener("click", () => {
+      state.ungraded = +b.dataset.ungraded;
+      for (const x of view.querySelectorAll("[data-ungraded]")) x.setAttribute("aria-pressed", String(x === b));
+      haptic.select();
+      update(c);
+    });
+  }
+  $("[data-action=clear]").addEventListener("click", () => confirmThen(`Clear your ${c.short} scores on this device?`, () => {
+    state.courses[c.id] = blank();
+    save();
+    haptic.done();
+    render({ animate: false });
+  }));
+
+  // Expected final: the slider and the box stay in sync.
+  const slider = $("#final"), box = $("#final-n");
+  const setFinal = (v, from) => {
+    s.final = v;
+    if (from !== slider) slider.value = v;
+    if (from !== box) box.value = fmt(v);
+    slider.style.setProperty("--p", `calc(13px + (100% - 26px) * ${v / 100})`);
+    update(c);
+  };
+  slider.addEventListener("input", () => {
+    box.classList.remove("bad");
+    setFinal(+slider.value, slider);
+  });
+  box.addEventListener("input", () => {
+    const r = readNum(box.value);
+    box.classList.toggle("bad", !r.ok);
+    if (r.ok && r.v !== null) setFinal(r.v, box);
+  });
+  box.addEventListener("blur", () => {
+    box.classList.remove("bad");
+    box.value = fmt(s.final);
+  });
+  box.addEventListener("keydown", (e) => e.key === "Enter" && box.blur());
+  $("#needs").addEventListener("click", (e) => {
+    const row = e.target.closest("[data-try]");
+    if (!row) return;
+    haptic.tap();
+    setFinal(+row.dataset.try);
+  });
+
+  lastLetter = undefined;
+  setFinal(s.final, null);
+
+  whenDeadlines((r) => {
+    const mine = (r.deadlines ?? []).filter((d) => courseFor(d.title, d.topic) === c).slice(0, 3);
+    if (!mine.length) return;
+    $("#course-deadlines").innerHTML = `<h2 class="section-head">Upcoming</h2>
+      <section class="card list deadlines">${mine.map((d) => deadlineRow(d, r.tz, { tag: false })).join("")}</section>`;
+  });
+}
+
+function needRow(c, grade, current) {
+  const need = neededFor(c, grade.min);
+  const mine = grade.letter === current.letter;
+  const value = need === null ? '<span class="val muted">out of reach</span>'
+    : need === 0 ? '<span class="val ok">any score</span>'
+    : `<span class="val">${fmt(need)}</span>`;
+  const attrs = need ? `data-try="${need}" aria-label="Try ${fmt(need)} on the final"` : "disabled";
+  return `<button class="row need g-${family(grade.letter)}${mine ? " current" : ""}${need === null ? " locked" : ""}" ${attrs}>
+      ${badge(grade.letter, "sm")}
+      <div class="body"><div class="t">${grade.min}+ total${mine ? '<span class="you">You</span>' : ""}</div></div>
+      ${value}</button>`;
+}
+
+let lastLetter;
+function update(c) {
+  const t = totalOf(c);
+  const g = letterFor(t);
+  const fam = `g-${family(g.letter)}`;
+  $("#r-badge").outerHTML = `<div id="r-badge" class="badge xl ${fam}">${g.letter}</div>`;
+  $("#r-total").textContent = fmt(t);
+  $("#r-points").textContent = points(g.points);
+  const secured = totalOf(c, 0);
+  $("#r-secured").textContent = c.formula === "gt" ? fmt(secured) : `${fmt(secured)} / ${100 - c.finalWeight}`;
+  for (const el of view.querySelectorAll("[data-band]")) el.classList.toggle("on", el.dataset.band === g.letter);
+  for (const el of view.querySelectorAll("[data-label]")) el.classList.toggle("on", el.dataset.label === g.letter);
+  const marker = $("#marker");
+  marker.className = `marker ${fam}`;
+  marker.style.left = `${Math.min(100, Math.max(0, t))}%`;
+
+  const n = nextGrade(c, t);
+  $("#r-next").innerHTML = !hasScores(c)
+    ? `<span>✏️</span><span>Add your scores above. Until then, everything counts as ${state.ungraded ? "full marks" : "zero"}.</span>`
+    : !n ? "<span>🏆</span><span>You're on track for the top grade.</span>"
+    : n.need === null ? `<span>🔒</span><span>${n.next.letter} is out of reach, even with 100 on the final.</span>`
+    : `<span>🎯</span><span>${n.next.letter} needs <b>${fmt(n.need)}</b> on the final.</span>`;
+
+  $("#needs").innerHTML = GRADES.filter((x) => x.letter !== "F").map((x) => needRow(c, x, g)).join("");
+
+  $("#pill").innerHTML = `<span class="pill ${fam}${lastLetter && lastLetter !== g.letter ? " bump" : ""}"><b>${g.letter}</b>${fmt(t)}</span>`;
+  if (lastLetter && lastLetter !== g.letter) haptic.select();
+  lastLetter = g.letter;
+  save();
+}
+
+function confirmThen(text, fn) {
+  if (can("6.2") && attempt(() => (tg.showConfirm(text, (ok) => ok && fn()), true))) return;
+  if (window.confirm(text)) fn();
+}
+
+// ---- start ---------------------------------------------------------------------------
+// Links can open a page directly: t.me/<bot>?startapp=deadlines (or materials,
+// or a course id such as gt), or ?page=... on the app's own URL.
+const params = new URLSearchParams(location.search);
+const start = String(tg?.initDataUnsafe?.start_param || params.get("tgWebAppStartParam") || params.get("page") || "").toLowerCase();
+if (start === "deadlines" || start === "materials") nav.tab = start;
+else if (COURSES.some((c) => c.id === start)) nav.course = start;
+
+if (inTg) {
+  tg.ready();
+  tg.expand();
+  if (can("6.1")) {
+    attempt(() => tg.setHeaderColor("secondary_bg_color"));
+    attempt(() => tg.setBackgroundColor("secondary_bg_color"));
+    attempt(() => tg.BackButton.onClick(() => go({ course: null })));
+  }
+  attempt(() => tg.onEvent("themeChanged", () => {
+    document.documentElement.dataset.scheme = tg.colorScheme === "dark" ? "dark" : "light";
+    applyChrome();
+  }));
+} else {
+  attempt(() => matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (e) => {
+    document.documentElement.dataset.scheme = e.matches ? "dark" : "light";
+  }));
+}
+
+render({ animate: false });
+if (device) restoreFromDevice();
+loadDeadlines().then((r) => {
+  soonCount = dueSoon(r).length;
+  if (soonCount) renderTabbar();
+});
