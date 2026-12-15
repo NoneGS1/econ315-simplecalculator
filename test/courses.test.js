@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { compute } from "../public/calc.js";
-import { COURSES, courseTotal, finalNeeded, gpa } from "../public/courses.js";
+import { COURSES, courseFor, courseTotal, finalNeeded, gpa } from "../public/courses.js";
 
 const course = (id) => COURSES.find((c) => c.id === id);
 const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
@@ -52,4 +52,17 @@ test("credit-weighted GPA", () => {
   // A (4.0) in an 8-credit course, B (3.0) in a 6-credit one
   close(gpa({ cp2: 86, em: 70 }), (4 * 8 + 3 * 6) / 14);
   assert.equal(gpa({}), null);
+});
+
+test("which course a topic or deadline title is about", () => {
+  const id = (...texts) => courseFor(...texts)?.id ?? null;
+  assert.equal(id("Game Theory"), "gt");
+  assert.equal(id("GT problem set 9"), "gt");
+  assert.equal(id("Programming 2 — Quiz 6"), "cp2");
+  assert.equal(id("Circular Economy group project 4"), "ce");
+  assert.equal(id("Principles of Management report"), "mgt");
+  assert.equal(id("Econometrics final exam"), "em");
+  assert.equal(id("HW3", "Game Theory"), "gt"); // title says nothing, topic does
+  assert.equal(id("Econometrics PS5", "Game Theory"), "em"); // the title wins
+  for (const none of ["Midterm review", "GTX 4090", "CPU", "General", "", null]) assert.equal(id(none), null, none);
 });

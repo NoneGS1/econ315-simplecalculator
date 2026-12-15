@@ -9,10 +9,12 @@ const sheet = (id) => `https://docs.google.com/spreadsheets/d/${id}/edit?usp=sha
 const syllabus = (msg) => `https://t.me/c/3803621408/5/${msg}`;
 
 // A part is one graded item. `count` makes it a group of equal items
-// (e.g. 6 quizzes); `best` keeps only the best N of them.
+// (e.g. 6 quizzes); `best` keeps only the best N of them. `keywords` are the
+// words that mark a topic name or a deadline title as being about the course.
 export const COURSES = [
   {
     id: "gt", name: "Game Theory for Economics", short: "Game Theory", code: "ECON315", credits: 6,
+    emoji: "♟️", keywords: ["game theory", "econ315", "econ 315", "gt"],
     materials: drive("17Q16zR2QNTsDfUTSy3A7qEzvnLQZ9l_Y"),
     syllabus: syllabus(3213),
     // Official links from the professor.
@@ -32,6 +34,7 @@ export const COURSES = [
   },
   {
     id: "cp2", name: "Computer Programming 2", short: "Programming 2", code: "CS210", credits: 8,
+    emoji: "💻", keywords: ["programming", "cs210", "cs 210", "cp2", "cp 2", "cp"],
     materials: drive("1zyEEZoXpfAHR75xyUssTlTul1CW5tNt7"),
     syllabus: syllabus(3212),
     links: [{ icon: "📢", label: "Professor's channel · @nuu_cs210", short: "Channel", url: "https://t.me/nuu_cs210" }],
@@ -44,6 +47,7 @@ export const COURSES = [
   },
   {
     id: "ce", name: "Circular Economy", short: "Circular Economy", code: "ECON330", credits: 6,
+    emoji: "♻️", keywords: ["circular economy", "circular", "econ330", "econ 330"],
     materials: drive("1knMjdgeGYAbkTGpV0dtYQCMCtP8GMV-4"),
     syllabus: syllabus(3214),
     links: [{ icon: "📢", label: "Professor's channel · @circular_economyjed", short: "Channel", url: "https://t.me/circular_economyjed" }],
@@ -57,6 +61,7 @@ export const COURSES = [
   },
   {
     id: "mgt", name: "Principles of Management", short: "Management", code: "MGT101", credits: 6,
+    emoji: "💼", keywords: ["management", "mgt101", "mgt 101", "mgt"],
     materials: drive("1GDybvJd5SoYx5lTdHTmwTw-NjenIIsrg"),
     syllabus: syllabus(3215),
     materialsByProfessor: true, // the professor's own Drive; no other channel
@@ -70,6 +75,7 @@ export const COURSES = [
   },
   {
     id: "em", name: "Econometrics", short: "Econometrics", code: "ECON301", credits: 6,
+    emoji: "📈", keywords: ["econometrics", "econometric", "ekonometrika", "metrics", "econ301", "econ 301"],
     materials: drive("1i5mkQsQSFFEnzB_k7wxWlP-d6mTyhYfa"),
     syllabus: syllabus(3216),
     links: [{ icon: "📢", label: "Professor's channel · @newuu_econometrics", short: "Channel", url: "https://t.me/newuu_econometrics" }],
@@ -77,6 +83,23 @@ export const COURSES = [
     parts: [{ key: "midterm", label: "Midterm", weight: 40 }],
   },
 ];
+
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const matchers = COURSES.map((c) => ({
+  course: c,
+  re: new RegExp(`(^|[^\\p{L}\\p{N}])(${c.keywords.map(escapeRe).join("|")})(?=$|[^\\p{L}\\p{N}])`, "iu"),
+}));
+
+// The course that the first matching text is about (e.g. a deadline title,
+// then the name of the topic it was posted in), or null.
+export function courseFor(...texts) {
+  for (const text of texts) {
+    if (!text) continue;
+    const hit = matchers.find((m) => m.re.test(text));
+    if (hit) return hit.course;
+  }
+  return null;
+}
 
 const avg = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
 

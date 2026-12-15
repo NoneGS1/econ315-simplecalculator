@@ -16,6 +16,10 @@ export function nextStage(due, now) {
   return stage;
 }
 
+// Deadlines with the name of their topic (null if unknown).
+const WITH_TOPIC =
+  "SELECT d.*, t.name AS topic FROM deadlines d LEFT JOIN topics t ON t.chat_id = d.chat_id AND t.thread_id = d.thread_id";
+
 export class DeadlineStore {
   constructor(sql) {
     this.sql = sql;
@@ -27,6 +31,13 @@ export class DeadlineStore {
       due INTEGER NOT NULL,
       stage INTEGER NOT NULL DEFAULT 0,
       created_by INTEGER
+    )`);
+    // Forum topic names, so deadlines can say which topic they belong to.
+    this.rows(`CREATE TABLE IF NOT EXISTS topics (
+      chat_id INTEGER NOT NULL,
+      thread_id INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      PRIMARY KEY (chat_id, thread_id)
     )`);
   }
 
@@ -43,13 +54,22 @@ export class DeadlineStore {
     return row.id;
   }
 
+  // Remembers (or renames) a forum topic.
+  setTopic(chatId, threadId, name) {
+    this.rows(
+      `INSERT INTO topics (chat_id, thread_id, name) VALUES (?, ?, ?)
+       ON CONFLICT (chat_id, thread_id) DO UPDATE SET name = excluded.name`,
+      chatId, threadId, String(name).slice(0, 128),
+    );
+  }
+
   upcoming(chatId, now = Date.now()) {
-    return this.rows("SELECT * FROM deadlines WHERE chat_id = ? AND due > ? ORDER BY due", chatId, now);
+    return this.rows(`${WITH_TOPIC} WHERE d.chat_id = ? AND d.due > ? ORDER BY d.due`, chatId, now);
   }
 
   // Every group's upcoming deadlines (the mini app filters by membership).
   allUpcoming(now = Date.now(), limit = 100) {
-    return this.rows("SELECT * FROM deadlines WHERE due > ? ORDER BY due LIMIT ?", now, limit);
+    return this.rows(`${WITH_TOPIC} WHERE d.due > ? ORDER BY d.due LIMIT ?`, now, limit);
   }
 
   remove(chatId, id) {
