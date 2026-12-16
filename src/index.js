@@ -2,7 +2,8 @@
 //
 //   POST /webhook  Telegram sends updates here (checked with a secret header).
 //   GET  /setup    Registers the webhook, commands and the mini app menu button.
-//                  Open it once after deploying, and when commands change.
+//                  Needed once for a new bot; after that, commands and the menu
+//                  button are refreshed by themselves when a deploy changes them.
 //   GET  /app/     The mini app (static files in public/, served by Cloudflare).
 //   GET  /api/deadlines  The app's data for the signed-in Telegram user:
 //                  deadlines, and their rows (exam rooms…) from linked sheets.
@@ -13,10 +14,10 @@
 // Secret: BOT_TOKEN (from @BotFather). Variable: TIMEZONE (wrangler.toml).
 
 import { InputError } from "../public/calc.js";
-import { handleUpdate, makeApi, registerCommands, registerMenuButton, registerProfile } from "./bot.js";
+import { ADMIN_COMMANDS, COMMANDS, handleUpdate, makeApi, registerCommands, registerMenuButton, registerProfile } from "./bot.js";
 import { reminderMessage } from "./deadlines.js";
 import { recheckSheets } from "./rooms.js";
-import { normGroup } from "./sheets.js";
+import { hashText, normGroup } from "./sheets.js";
 import { DeadlineStore } from "./store.js";
 import { appDataForUser, validateInitData } from "./webapp.js";
 
@@ -35,7 +36,7 @@ async function webhookSecret(token) {
 const STORE_METHODS = [
   "add", "setTopic", "upcoming", "allUpcoming", "remove", "takeDue",
   "linkSheet", "claimRecheck", "recheckSheet", "sheetFailed", "sheetsAll", "sheetsIn", "removeSheet",
-  "entriesFor", "groupsIn",
+  "entriesFor", "groupsIn", "getMeta", "setMeta",
 ];
 
 export class Store {
@@ -70,6 +71,35 @@ function storeClient(env) {
 
 const tzOf = (env) => env.TIMEZONE || "Asia/Tashkent";
 
+// The command menu and the app's menu button, as this version of the code has
+// them. When a deploy changes them, the first request afterwards registers them
+// again, so nobody has to open /setup.
+const setupVersion = (appUrl) => hashText(JSON.stringify([COMMANDS, ADMIN_COMMANDS, appUrl]));
+const setupChecked = new Set(); // app URLs checked by this Worker instance
+
+async function registerAll(api, appUrl) {
+  const commands = await registerCommands(api);
+  await registerMenuButton(api, appUrl);
+  return commands;
+}
+
+async function refreshSetup(api, store, appUrl) {
+  if (setupChecked.has(appUrl) || !store) return false;
+  setupChecked.add(appUrl);
+  try {
+    const version = setupVersion(appUrl);
+    if ((await store.getMeta("setup")) === version) return false;
+    await registerAll(api, appUrl);
+    await store.setMeta("setup", version);
+    console.log("Commands and menu button registered again after a change");
+    return true;
+  } catch (e) {
+    setupChecked.delete(appUrl); // try again on a later request
+    console.error(`refreshSetup: ${e.message}`);
+    return false;
+  }
+}
+
 // The student ID and group the app sends (saved on the student's phone).
 function studentOf(headers) {
   const sid = (headers.get("X-Student-Id") ?? "").trim();
@@ -78,11 +108,16 @@ function studentOf(headers) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (!env.BOT_TOKEN) return new Response("BOT_TOKEN secret is not set", { status: 500 });
     const api = makeApi(env.BOT_TOKEN);
     const appUrl = `${url.origin}/app/`;
+    if (url.pathname === "/webhook" || url.pathname.startsWith("/api/")) {
+      const pending = refreshSetup(api, storeClient(env), appUrl);
+      if (ctx?.waitUntil) ctx.waitUntil(pending);
+      else await pending;
+    }
 
     if (url.pathname === "/webhook" && request.method === "POST") {
       const secret = await webhookSecret(env.BOT_TOKEN);
@@ -128,8 +163,9 @@ export default {
           secret_token: await webhookSecret(env.BOT_TOKEN),
           drop_pending_updates: true,
         });
-        const commands = await registerCommands(api);
-        await registerMenuButton(api, appUrl);
+        const commands = await registerAll(api, appUrl);
+        const store = storeClient(env);
+        if (store) await store.setMeta("setup", setupVersion(appUrl)).catch(() => {});
         const profile = await registerProfile(api).catch((e) => `not set (${e.message})`);
         return Response.json({ ok: true, bot: `@${me.username}`, webhook: `${url.origin}/webhook`, app: appUrl, commands, profile });
       } catch (e) {
@@ -137,7 +173,7 @@ export default {
       }
     }
 
-    return new Response("ECON315 score bot is running. Open /setup once after deploying.");
+    return new Response("ECON315 score bot is running.");
   },
 
   async scheduled(event, env) {

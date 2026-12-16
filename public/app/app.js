@@ -571,9 +571,10 @@ function renderDeadlines() {
     const body = $("#dl-body");
     if (r.error) return void (body.innerHTML = emptyState("🔒", "Can't show deadlines here", esc(r.error)));
     $("#dl-sub").textContent = `From your class groups · ${tzName(r.tz)} time`;
-    $("#me").innerHTML = meSection(r);
+    const me = meSection(r);
+    $("#me").innerHTML = me;
     if (!r.deadlines.length) {
-      body.innerHTML = r.sheets?.length
+      body.innerHTML = me
         ? '<h2 class="section-head">Class deadlines</h2><p class="note flat">No upcoming deadlines. 🎉 Admins add them with /deadline in the group.</p>'
         : emptyState("🎉", "No upcoming deadlines", "Admins add them with /deadline in the group.");
       return;
@@ -590,13 +591,18 @@ let editingMe = false;
 
 function meSection(r) {
   const sheets = r.sheets ?? [];
-  if (!sheets.length) return "";
   if (editingMe || (!state.sid && !state.group)) return meForm(r);
   const who = [state.sid ? `ID ${state.sid}` : "", state.group ? `Group ${state.group}` : ""].filter(Boolean).join(" · ");
   const bar = `<section class="card list icons"><button class="row" data-action="edit-me">
       <div class="tile idc">${icon("idcard")}</div>
       <div class="body"><div class="t">${esc(who)}</div><div class="s">Saved on this phone</div></div>
       <span class="val">Change</span></button></section>`;
+
+  // No sheet linked yet: the ID waits on the phone until one is.
+  if (!sheets.length) {
+    return `<h2 class="section-head">Just for you</h2>${bar}
+      <p class="note flat">No exam room list is linked yet. Your rooms and times will show here as soon as it is.</p>`;
+  }
 
   let rows;
   if (busy === "load") rows = `<h2 class="section-head">${esc(sheets[0].label)}</h2>${skeleton}`;
@@ -619,12 +625,14 @@ function meSection(r) {
 function meForm(r) {
   const sheets = r.sheets ?? [];
   const groups = r.groups ?? [];
-  const byId = sheets.some((s) => s.who !== "group");
+  const byId = !sheets.length || sheets.some((s) => s.who !== "group");
   const title = byId ? "Find your exam room" : "Find your group's room";
-  const linked = `${esc(sheetNames(sheets))} ${verb(sheets, "is", "are")} linked in your class group.`;
-  const text = byId
-    ? `${linked} Add your student ID once to see your own rooms and times.`
-    : `${linked} Pick your group once to see its rooms and times.`;
+  const linked = sheets.length ? `${esc(sheetNames(sheets))} ${verb(sheets, "is", "are")} linked in your class group.` : "";
+  const text = !sheets.length
+    ? "Add your student ID once. When the exam room list is out, your rooms and times will show here."
+    : byId
+      ? `${linked} Add your student ID once to see your own rooms and times.`
+      : `${linked} Pick your group once to see its rooms and times.`;
   const options = groups.map((g) => `<option value="${esc(g)}"${g === state.group ? " selected" : ""}>${esc(g)}</option>`).join("");
   return `<section class="card me-form">
       <div class="me-top"><div class="tile idc">${icon("idcard")}</div>

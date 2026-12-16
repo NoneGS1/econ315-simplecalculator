@@ -14,6 +14,10 @@ Newest first. Each entry links to its pull request.
   - `/sheets` lists the linked sheets, and `/sheet_delete` unlinks one.
 - **Recheck** ([#14](https://github.com/NoneGS1/econ315-simplecalculator/pull/14)): tap it in the app to read the sheet again. Sheets are never read on a timer, only when linked and when someone taps Recheck, and one read serves everyone for 2 minutes. Changed rooms and times are marked with what they were ("Moved from MATH 106"), and the bot posts one short notice in the topic, at most every 2 hours.
 
+### Changed
+- **Student ID before the room list is out** ([#15](https://github.com/NoneGS1/econ315-simplecalculator/pull/15)): the Deadlines tab now asks for your student ID even before any sheet is linked, so you can save it early. Your rooms show up as soon as an admin links the sheet.
+- **No `/setup` after deploys** ([#15](https://github.com/NoneGS1/econ315-simplecalculator/pull/15)): when a deploy changes the command menu or the app button, the bot registers them again by itself.
+
 ## 2026-12-15
 
 ### Added
