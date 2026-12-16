@@ -2,9 +2,17 @@
 
 import { InputError } from "../public/calc.js";
 
+// Intl.DateTimeFormat objects are slow to create, so each one is made once.
+const formatters = new Map();
+function formatter(locale, opts) {
+  const key = `${locale} ${JSON.stringify(opts)}`;
+  if (!formatters.has(key)) formatters.set(key, new Intl.DateTimeFormat(locale, opts));
+  return formatters.get(key);
+}
+
 function offsetMs(tz, utcMs) {
   const parts = Object.fromEntries(
-    new Intl.DateTimeFormat("en-US", {
+    formatter("en-US", {
       timeZone: tz, hourCycle: "h23",
       year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
     }).formatToParts(new Date(utcMs)).map((p) => [p.type, p.value]),
@@ -22,7 +30,7 @@ export function zonedToUtc(tz, y, mo, d, h, mi) {
 
 function zonedParts(tz, ms) {
   const p = Object.fromEntries(
-    new Intl.DateTimeFormat("en-US", { timeZone: tz, year: "numeric", month: "numeric", day: "numeric" })
+    formatter("en-US", { timeZone: tz, year: "numeric", month: "numeric", day: "numeric" })
       .formatToParts(new Date(ms)).map((x) => [x.type, x.value]),
   );
   return { y: +p.year, mo: +p.month, d: +p.day };
@@ -69,7 +77,7 @@ export function parseDeadline(text, tz, now = Date.now()) {
 }
 
 export const formatDate = (tz, ms) =>
-  new Intl.DateTimeFormat("en-GB", {
+  formatter("en-GB", {
     timeZone: tz, weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
   }).format(new Date(ms));
 

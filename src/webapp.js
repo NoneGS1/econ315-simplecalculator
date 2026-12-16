@@ -1,5 +1,6 @@
 // Backend for the mini app: checks Telegram's signed init data and returns
-// the deadlines of the groups the user belongs to.
+// the deadlines of the groups the user belongs to, and their own rows (exam
+// rooms and the like) from the sheets linked in those groups.
 
 const enc = new TextEncoder();
 
@@ -50,19 +51,71 @@ export function topicLink(chatId, threadId) {
   return threadId ? `https://t.me/c/${internal}/${threadId}` : `https://t.me/c/${internal}`;
 }
 
-// Upcoming deadlines from every group the user is a member of.
-export async function deadlinesForUser(api, store, userId, now = Date.now()) {
-  const all = await store.allUpcoming(now);
-  const allowed = new Map();
-  for (const chatId of new Set(all.map((d) => d.chat_id))) {
+// The chats (of those given) that the user is a member of.
+async function memberOf(api, userId, chatIds) {
+  const allowed = new Set();
+  for (const chatId of new Set(chatIds)) {
     try {
       const m = await api("getChatMember", { chat_id: chatId, user_id: userId });
-      allowed.set(chatId, MEMBER.has(m.status) || (m.status === "restricted" && m.is_member));
+      if (MEMBER.has(m.status) || (m.status === "restricted" && m.is_member)) allowed.add(chatId);
     } catch {
-      allowed.set(chatId, false);
+      // not a member, or the bot was removed from that group
     }
   }
-  return all
-    .filter((d) => allowed.get(d.chat_id))
-    .map((d) => ({ id: d.id, title: d.title, due: d.due, topic: d.topic ?? null, link: topicLink(d.chat_id, d.thread_id) }));
+  return allowed;
 }
+
+// Entries are marked as changed in the app for this long.
+const SHOW_CHANGED = 3 * 24 * 3600e3;
+
+function personalEntry(e, now) {
+  let changed = null;
+  if (e.changed_at && now - e.changed_at < SHOW_CHANGED) {
+    try {
+      changed = JSON.parse(e.prev);
+    } catch {
+      changed = {};
+    }
+  }
+  return {
+    title: e.title, course: e.course, due: e.due, allDay: !!e.all_day, day: e.day,
+    start: e.t_start, end: e.t_end, room: e.room, seat: e.seat,
+    sheet: e.label, link: e.url, changed,
+  };
+}
+
+// Everything the app shows from the server, for one Telegram user: the
+// deadlines of the groups they're in and, from the sheets linked in those
+// groups, the rows for their student ID (`sid`) or `group`. `recheck`, if
+// given, is called with those sheets first (someone tapped Recheck).
+export async function appDataForUser(api, store, userId, { sid = null, group = null, now = Date.now(), recheck = null } = {}) {
+  const [all, sheets] = await Promise.all([store.allUpcoming(now), store.sheetsAll()]);
+  const allowed = await memberOf(api, userId, [...all.map((d) => d.chat_id), ...sheets.map((s) => s.chat_id)]);
+  let mine = sheets.filter((s) => allowed.has(s.chat_id));
+  let rechecked = null;
+  if (recheck && mine.length) {
+    rechecked = await recheck(mine);
+    const fresh = new Map((await store.sheetsAll()).map((s) => [s.id, s]));
+    mine = mine.map((s) => fresh.get(s.id)).filter(Boolean);
+  }
+  const ids = mine.map((s) => s.id);
+  const [personal, groups] = ids.length
+    ? await Promise.all([sid !== null || group ? store.entriesFor(ids, sid, group, now) : [], store.groupsIn(ids)])
+    : [[], []];
+  return {
+    deadlines: all
+      .filter((d) => allowed.has(d.chat_id))
+      .map((d) => ({ id: d.id, title: d.title, due: d.due, topic: d.topic ?? null, link: topicLink(d.chat_id, d.thread_id) })),
+    personal: personal.map((e) => personalEntry(e, now)),
+    groups,
+    sheets: mine.map((s) => ({
+      id: s.id, label: s.label, who: s.who, people: s.people, link: s.url,
+      checkedAt: s.checked_at, changedAt: s.changed_at, error: s.error,
+    })),
+    ...(rechecked ? { recheck: rechecked } : {}),
+  };
+}
+
+// Upcoming deadlines from every group the user is a member of.
+export const deadlinesForUser = async (api, store, userId, now = Date.now()) =>
+  (await appDataForUser(api, store, userId, { now })).deadlines;

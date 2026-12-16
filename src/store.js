@@ -2,6 +2,18 @@
 // object with toArray() (Durable Object SQL storage has exactly this shape;
 // the tests use node:sqlite through a small adapter).
 
+import { InputError } from "../public/calc.js";
+import { hashText, readSheet } from "./sheets.js";
+
+// A sheet is downloaded again at most this often, however many people tap Recheck.
+export const RECHECK_GAP = 2 * 60e3;
+// The group hears about changed rooms or times at most this often.
+export const NOTICE_GAP = 2 * 3600e3;
+// Personal entries stay in the app this long after they start (an exam that
+// is on right now still shows its room).
+const SHOW_AFTER_START = 3 * 3600e3;
+const MAX_ENTRIES = 8000;
+
 // Reminders go out this long before the deadline, in this order.
 export const REMINDER_OFFSETS = [
   { ms: 3 * 24 * 3600e3, label: "in 3 days" },
@@ -19,6 +31,59 @@ export function nextStage(due, now) {
 // Deadlines with the name of their topic (null if unknown).
 const WITH_TOPIC =
   "SELECT d.*, t.name AS topic FROM deadlines d LEFT JOIN topics t ON t.chat_id = d.chat_id AND t.thread_id = d.thread_id";
+
+// What a changed entry is compared on: [column, field of readSheet's entries].
+const COMPARED = [["room", "room"], ["seat", "seat"], ["due", "due"], ["day", "day"], ["t_start", "start"]];
+
+// Reads the downloaded tabs of a sheet ([{ gid, name, text }]) into entries
+// with a stable key each, so a later read can tell what changed. Tabs without
+// student IDs or groups (e.g. a summary) are skipped.
+function readTabs(tabs, { label, anchor, tz, now }) {
+  const entries = [];
+  const used = [];
+  const seen = new Map();
+  let firstError = null;
+  for (const tab of tabs) {
+    let read;
+    try {
+      read = readSheet(tab.text, { label, anchor, tz, now });
+    } catch (e) {
+      if (!(e instanceof InputError)) throw e;
+      firstError ??= e;
+      continue;
+    }
+    if (!read.entries.length) continue;
+    used.push({ gid: tab.gid ?? null, name: tab.name ?? null, who: read.who, hash: hashText(tab.text) });
+    for (const e of read.entries) {
+      const base = `${tab.gid ?? ""}|${e.grp ?? `${e.lo}-${e.hi}`}|${e.title}`;
+      const n = (seen.get(base) ?? 0) + 1;
+      seen.set(base, n);
+      entries.push({ ...e, k: n > 1 ? `${base}#${n}` : base });
+    }
+  }
+  if (!entries.length) {
+    throw firstError ?? new InputError("I found student IDs in that sheet, but no rooms or times next to them.");
+  }
+  if (entries.length > MAX_ENTRIES) throw new InputError("That sheet has too many rows for me.");
+  const whoKinds = new Set(used.map((t) => t.who));
+  const dated = entries.filter((e) => e.due !== null).map((e) => e.due);
+  return {
+    entries,
+    tabs: used.map(({ gid, name }) => ({ gid, name })),
+    hash: used.map((t) => t.hash).join(","), // a recheck downloads only these tabs
+    who: whoKinds.size > 1 ? "both" : [...whoKinds][0],
+    people: new Set(entries.map((e) => e.grp ?? `${e.lo}-${e.hi}`)).size,
+    undated: entries.length - dated.length,
+    first: dated.length ? Math.min(...dated) : null,
+    last: dated.length ? Math.max(...dated) : null,
+  };
+}
+
+const sheetSummary = (s, read) => ({
+  id: s.id, label: s.label, chat_id: s.chat_id, thread_id: s.thread_id, url: s.url, anchor: s.anchor,
+  entries: read.entries.length, people: read.people, who: read.who, undated: read.undated,
+  first: read.first, last: read.last, tabs: read.tabs.map((t) => t.name).filter(Boolean),
+});
 
 export class DeadlineStore {
   constructor(sql) {
@@ -39,6 +104,52 @@ export class DeadlineStore {
       name TEXT NOT NULL,
       PRIMARY KEY (chat_id, thread_id)
     )`);
+    // Google Sheets linked with /sheet (exam rooms and other schedules that
+    // differ between students), and the rows read from them. Only student IDs
+    // or groups are kept, never names.
+    this.rows(`CREATE TABLE IF NOT EXISTS sheets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      chat_id INTEGER NOT NULL,
+      thread_id INTEGER,
+      url TEXT NOT NULL,
+      label TEXT NOT NULL,
+      anchor TEXT,
+      tabs TEXT NOT NULL DEFAULT '[]',
+      hash TEXT,
+      entry_count INTEGER NOT NULL DEFAULT 0,
+      people INTEGER NOT NULL DEFAULT 0,
+      who TEXT,
+      checked_at INTEGER,
+      changed_at INTEGER,
+      error TEXT,
+      pending INTEGER NOT NULL DEFAULT 0,
+      announced_at INTEGER,
+      created_by INTEGER,
+      created_at INTEGER NOT NULL,
+      UNIQUE (chat_id, url)
+    )`);
+    this.rows(`CREATE TABLE IF NOT EXISTS entries (
+      sheet_id INTEGER NOT NULL,
+      k TEXT NOT NULL,
+      lo INTEGER,
+      hi INTEGER,
+      grp TEXT,
+      title TEXT NOT NULL,
+      course TEXT,
+      due INTEGER,
+      all_day INTEGER NOT NULL DEFAULT 0,
+      day TEXT,
+      t_start TEXT,
+      t_end TEXT,
+      room TEXT,
+      seat TEXT,
+      ord INTEGER NOT NULL DEFAULT 0,
+      prev TEXT,
+      changed_at INTEGER,
+      PRIMARY KEY (sheet_id, k)
+    )`);
+    this.rows("CREATE INDEX IF NOT EXISTS entries_by_id ON entries (lo, hi)");
+    this.rows("CREATE INDEX IF NOT EXISTS entries_by_group ON entries (grp)");
   }
 
   rows(query, ...params) {
@@ -91,5 +202,155 @@ export class DeadlineStore {
     // Forget deadlines that ended more than a week ago.
     this.rows("DELETE FROM deadlines WHERE due < ?", now - 7 * 24 * 3600e3);
     return out;
+  }
+
+  // ---- sheets ----
+
+  // Links a downloaded sheet to a group (or reads it again, when the same link
+  // is linked twice). tabs: [{ gid, name, text }]. Returns a summary for the
+  // announcement; throws InputError when there is nothing to read.
+  linkSheet({ chatId, threadId = null, url, label, anchor = null, tabs, createdBy = null, tz, now = Date.now() }) {
+    const read = readTabs(tabs, { label, anchor, tz, now });
+    const old = this.rows("SELECT * FROM sheets WHERE chat_id = ? AND url = ?", chatId, url)[0];
+    let id;
+    if (old) {
+      id = old.id;
+      this.rows(
+        `UPDATE sheets SET thread_id = ?, label = ?, anchor = ?, tabs = ?, hash = ?, entry_count = ?, people = ?,
+         who = ?, checked_at = ?, error = NULL WHERE id = ?`,
+        threadId, label, anchor, JSON.stringify(read.tabs), read.hash, read.entries.length, read.people,
+        read.who, now, id,
+      );
+    } else {
+      [{ id }] = this.rows(
+        `INSERT INTO sheets (chat_id, thread_id, url, label, anchor, tabs, hash, entry_count, people, who,
+         checked_at, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        chatId, threadId, url, label, anchor, JSON.stringify(read.tabs), read.hash, read.entries.length,
+        read.people, read.who, now, createdBy, now,
+      );
+    }
+    // Linking the same sheet again marks what changed, unless its name or
+    // first exam day changed too (then every row would look changed).
+    const mark = !!old && old.label === label && old.anchor === anchor;
+    const { changed } = this.saveEntries(id, read.entries, now, mark);
+    if (changed) this.rows("UPDATE sheets SET changed_at = ? WHERE id = ?", now, id);
+    return { ...sheetSummary({ id, label, chat_id: chatId, thread_id: threadId, url, anchor }, read), updated: !!old, changed };
+  }
+
+  // Brings a sheet's stored entries in line with `entries`, writing only the
+  // rows that differ (Durable Object storage is billed per row written). With
+  // `mark`, entries whose room or time changed remember the old values
+  // (`prev`) and when (`changed_at`), and new entries are marked new.
+  saveEntries(sheetId, entries, now, mark) {
+    const old = new Map(this.rows("SELECT * FROM entries WHERE sheet_id = ?", sheetId).map((e) => [e.k, e]));
+    const hadRows = old.size > 0;
+    const withCourses = entries.some((e) => e.course);
+    let changed = 0, ours = 0;
+    for (const e of entries) {
+      const row = [e.lo, e.hi, e.grp, e.title, e.course, e.due, e.allDay ? 1 : 0, e.day, e.start, e.end, e.room, e.seat, e.ord ?? 0];
+      const o = old.get(e.k);
+      old.delete(e.k);
+      let prev = null, changedAt = null;
+      if (o) {
+        const stored = [o.lo, o.hi, o.grp, o.title, o.course, o.due, o.all_day, o.day, o.t_start, o.t_end, o.room, o.seat, o.ord];
+        if (row.every((v, i) => (v ?? null) === (stored[i] ?? null))) continue; // unchanged: nothing to write
+        const diff = {};
+        for (const [col, field] of COMPARED) if ((o[col] ?? null) !== (e[field] ?? null)) diff[field] = o[col];
+        if (!Object.keys(diff).length) [prev, changedAt] = [o.prev, o.changed_at];
+        else if (mark) [prev, changedAt] = [JSON.stringify(diff), now];
+      } else if (mark && hadRows) {
+        [prev, changedAt] = [JSON.stringify({ new: true }), now];
+      }
+      if (mark && changedAt === now) {
+        changed++;
+        if (e.course || !withCourses) ours++;
+      }
+      this.rows(
+        `INSERT OR REPLACE INTO entries (sheet_id, k, lo, hi, grp, title, course, due, all_day, day, t_start, t_end,
+         room, seat, ord, prev, changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        sheetId, e.k, ...row, prev, changedAt,
+      );
+    }
+    for (const k of old.keys()) this.rows("DELETE FROM entries WHERE sheet_id = ? AND k = ?", sheetId, k);
+    return { changed, ours };
+  }
+
+  // Claims a recheck of one sheet: true (and the time is noted) if it hasn't
+  // been downloaded within RECHECK_GAP, so many taps cause one download.
+  claimRecheck(id, now = Date.now()) {
+    return this.rows(
+      "UPDATE sheets SET checked_at = ? WHERE id = ? AND (checked_at IS NULL OR checked_at <= ?) RETURNING id",
+      now, id, now - RECHECK_GAP,
+    ).length > 0;
+  }
+
+  // Reads a sheet again after a recheck download. Returns { changed, notice },
+  // where notice (or null) is a change announcement to post in the group now.
+  recheckSheet(id, tabs, { tz, now = Date.now() } = {}) {
+    const s = this.rows("SELECT * FROM sheets WHERE id = ?", id)[0];
+    if (!s) return { changed: 0, notice: null };
+    const hash = tabs.map((t) => hashText(t.text)).join(",");
+    if (hash === s.hash) {
+      this.rows("UPDATE sheets SET checked_at = ?, error = NULL WHERE id = ?", now, id);
+      return { changed: 0, notice: null };
+    }
+    const read = readTabs(tabs, { label: s.label, anchor: s.anchor, tz, now });
+    const { changed, ours } = this.saveEntries(id, read.entries, now, true);
+    const pending = s.pending + ours;
+    const announce = pending > 0 && (s.announced_at === null || now - s.announced_at >= NOTICE_GAP);
+    this.rows(
+      `UPDATE sheets SET hash = ?, entry_count = ?, people = ?, who = ?, checked_at = ?, error = NULL,
+       changed_at = CASE WHEN ? > 0 THEN ? ELSE changed_at END, pending = ?, announced_at = ? WHERE id = ?`,
+      read.hash, read.entries.length, read.people, read.who, now, changed, now,
+      announce ? 0 : pending, announce ? now : s.announced_at, id,
+    );
+    return {
+      changed,
+      notice: announce ? { chat_id: s.chat_id, thread_id: s.thread_id, label: s.label, count: pending } : null,
+    };
+  }
+
+  // Notes why the last recheck failed (shown in the app); the old entries stay.
+  sheetFailed(id, error, now = Date.now()) {
+    this.rows("UPDATE sheets SET error = ?, checked_at = ? WHERE id = ?", String(error).slice(0, 300), now, id);
+  }
+
+  sheetsAll() {
+    return this.rows("SELECT * FROM sheets ORDER BY id");
+  }
+
+  sheetsIn(chatId) {
+    return this.rows("SELECT * FROM sheets WHERE chat_id = ? ORDER BY id", chatId);
+  }
+
+  removeSheet(chatId, id) {
+    const removed = this.rows("DELETE FROM sheets WHERE chat_id = ? AND id = ? RETURNING id, label", chatId, id)[0];
+    if (removed) this.rows("DELETE FROM entries WHERE sheet_id = ?", id);
+    return removed ?? null;
+  }
+
+  // Entries for one student ID or group, from the given sheets.
+  entriesFor(sheetIds, sid = null, group = null, now = Date.now()) {
+    const ids = (sheetIds ?? []).filter(Number.isInteger).slice(0, 50);
+    if (!ids.length || (sid === null && !group)) return [];
+    return this.rows(
+      `SELECT e.*, s.label, s.url FROM entries e JOIN sheets s ON s.id = e.sheet_id
+       WHERE e.sheet_id IN (${ids.map(() => "?").join(",")})
+         AND ((e.lo <= ? AND e.hi >= ?) OR e.grp = ?)
+         AND (e.due IS NULL OR e.due > ?)
+       ORDER BY e.due IS NULL, e.due, e.ord, e.title LIMIT 50`,
+      ...ids, sid ?? -1, sid ?? -1, group ?? "", now - SHOW_AFTER_START,
+    );
+  }
+
+  // Group codes in the given sheets, for the app's group picker.
+  groupsIn(sheetIds) {
+    const ids = (sheetIds ?? []).filter(Number.isInteger).slice(0, 50);
+    if (!ids.length) return [];
+    return this.rows(
+      `SELECT DISTINCT grp FROM entries WHERE grp IS NOT NULL AND sheet_id IN (${ids.map(() => "?").join(",")})
+       ORDER BY grp LIMIT 200`,
+      ...ids,
+    ).map((r) => r.grp);
   }
 }

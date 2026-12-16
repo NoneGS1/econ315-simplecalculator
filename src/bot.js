@@ -5,6 +5,7 @@ import { InputError, compute, fmt, letterFor, parseNumbers, requiredFinal } from
 import { COURSES, courseFor } from "../public/courses.js";
 import { deadlineCommand, isAdmin, topicName } from "./deadlines.js";
 import { NEED_USAGE, SCORE_USAGE, esc, helpMessage, needReply, parseNeed, scoreReply, startMessage } from "./messages.js";
+import { sheetCommand } from "./rooms.js";
 import { appLink } from "./webapp.js";
 
 export class TelegramError extends Error {}
@@ -13,7 +14,7 @@ export class TelegramError extends Error {}
 // /materials, /deadlines and /calc still work but are left out of the menu,
 // since /app covers them.
 export const COMMANDS = [
-  { command: "app", description: "Grades, GPA, materials and deadlines" },
+  { command: "app", description: "Grades, deadlines, exam rooms and materials" },
   { command: "help", description: "How to use the bot" },
 ];
 
@@ -22,6 +23,9 @@ export const ADMIN_COMMANDS = [
   { command: "deadline", description: "Add a deadline: /deadline 05.12 23:59 Title", public: true },
   { command: "deadline_delete", description: "Remove a deadline: /deadline_delete id" },
   { command: "pin_app", description: "Post and pin an 'Open app' button in this topic", public: true },
+  { command: "sheet", description: "Link a Google Sheet of exam rooms: /sheet link [name] [first day]", public: true },
+  { command: "sheets", description: "List the linked sheets" },
+  { command: "sheet_delete", description: "Unlink a sheet: /sheet_delete id" },
 ];
 
 // The bot's profile texts: the description is shown in an empty chat with the
@@ -29,8 +33,8 @@ export const ADMIN_COMMANDS = [
 export const DESCRIPTION =
   "Helper bot for the Economics & Data Science — Class of 2028 group chat.\n\n" +
   "📱 The class app shows your grade and the final you need in every course, your predicted GPA, " +
-  "upcoming deadlines and course materials.\n\n🔒 The scores you enter stay on your phone.";
-export const SHORT_DESCRIPTION = "Grades, deadlines and course materials for Economics & Data Science, Class of 2028.";
+  "upcoming deadlines, your exam rooms and course materials.\n\n🔒 The scores you enter stay on your phone.";
+export const SHORT_DESCRIPTION = "Grades, deadlines, exam rooms and course materials for Economics & Data Science, Class of 2028.";
 
 const HTML = { parse_mode: "HTML", link_preview_options: { is_disabled: true } };
 
@@ -92,7 +96,8 @@ export async function registerProfile(api) {
   return done.length ? `set ${done.join(" and ")}` : "kept";
 }
 
-// opts: { store, tz, appUrl, now } — store and tz are needed for deadlines.
+// opts: { store, tz, appUrl, now, fetch } — store and tz are needed for
+// deadlines and sheets; fetch (for downloading sheets) is replaceable in tests.
 export async function handleUpdate(api, username, update, opts = {}) {
   if (update.inline_query) return onInline(api, username, update.inline_query);
   const msg =
@@ -146,7 +151,7 @@ export function materialsReply() {
 
 const APP_TEXT =
   "📱 <b>Class app</b>\nYour grade and the final you need in every course, predicted GPA, " +
-  "deadlines and course materials. The scores you enter stay on your phone.";
+  "deadlines, your exam rooms and course materials. The scores you enter stay on your phone.";
 
 // A button that opens the mini app, optionally on one page ("deadlines",
 // "materials" or a course id). web_app buttons only work in private chats; in
@@ -212,6 +217,22 @@ async function onCommand(api, username, msg, opts) {
       });
     }
     reply = { text: out.private, markup: out.markup };
+  } else if (["sheet", "sheets", "sheet_delete"].includes(cmd)) {
+    if (!opts.store) return;
+    const out = await sheetCommand(cmd, args, msg, {
+      api, store: opts.store, tz: opts.tz, now: opts.now, username, fetcher: opts.fetch ?? fetch,
+    });
+    if (!out) return;
+    // Both can come back: the announcement for everyone, and a hint for the admin.
+    if (out.public) {
+      await api("sendMessage", {
+        chat_id: msg.chat.id, ...topicOf(msg), text: out.public, ...HTML, ...markup({ markup: out.markup }),
+      });
+      if (!out.private) return;
+      reply = { text: out.private };
+    } else {
+      reply = { text: out.private, markup: out.markup };
+    }
   } else if (cmd === "app" || cmd === "calc") { // /calc: old name, still works
     reply = { text: APP_TEXT, markup: appKeyboard(msg, username, opts.appUrl) };
   } else if (cmd === "start") {

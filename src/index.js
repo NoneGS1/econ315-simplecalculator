@@ -4,14 +4,21 @@
 //   GET  /setup    Registers the webhook, commands and the mini app menu button.
 //                  Open it once after deploying, and when commands change.
 //   GET  /app/     The mini app (static files in public/, served by Cloudflare).
+//   GET  /api/deadlines  The app's data for the signed-in Telegram user:
+//                  deadlines, and their rows (exam rooms…) from linked sheets.
+//   POST /api/recheck    The same, after reading the linked sheets again
+//                  (the app's Recheck button; at most once per 2 minutes per sheet).
 //   cron           Every 15 minutes: sends deadline reminders.
 //
 // Secret: BOT_TOKEN (from @BotFather). Variable: TIMEZONE (wrangler.toml).
 
+import { InputError } from "../public/calc.js";
 import { handleUpdate, makeApi, registerCommands, registerMenuButton, registerProfile } from "./bot.js";
 import { reminderMessage } from "./deadlines.js";
+import { recheckSheets } from "./rooms.js";
+import { normGroup } from "./sheets.js";
 import { DeadlineStore } from "./store.js";
-import { deadlinesForUser, validateInitData } from "./webapp.js";
+import { appDataForUser, validateInitData } from "./webapp.js";
 
 let cachedUsername;
 const botUsername = async (api) => (cachedUsername ??= (await api("getMe")).username);
@@ -22,9 +29,14 @@ async function webhookSecret(token) {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 64);
 }
 
-// The deadlines database: one SQLite-backed Durable Object for the whole bot.
-// Each call is a POST {method, args} that runs the DeadlineStore method.
-const STORE_METHODS = ["add", "setTopic", "upcoming", "allUpcoming", "remove", "takeDue"];
+// The database: one SQLite-backed Durable Object for the whole bot. Each call
+// is a POST {method, args} that runs the DeadlineStore method. Sheets are read
+// in here too (linkSheet, recheckSheet), where there is more CPU time to spare.
+const STORE_METHODS = [
+  "add", "setTopic", "upcoming", "allUpcoming", "remove", "takeDue",
+  "linkSheet", "claimRecheck", "recheckSheet", "sheetFailed", "sheetsAll", "sheetsIn", "removeSheet",
+  "entriesFor", "groupsIn",
+];
 
 export class Store {
   constructor(state) {
@@ -34,7 +46,13 @@ export class Store {
   async fetch(request) {
     const { method, args } = await request.json();
     if (!STORE_METHODS.includes(method)) return new Response("bad method", { status: 400 });
-    return Response.json(this.db[method](...args) ?? null);
+    try {
+      return Response.json(this.db[method](...args) ?? null);
+    } catch (e) {
+      // Messages meant for the user (e.g. "no student IDs in that sheet") go back as they are.
+      if (e instanceof InputError) return Response.json({ error: e.message }, { status: 422 });
+      throw e;
+    }
   }
 }
 
@@ -43,6 +61,7 @@ function storeClient(env) {
   const stub = env.STORE.get(env.STORE.idFromName("main"));
   const call = async (method, ...args) => {
     const res = await stub.fetch("https://store/", { method: "POST", body: JSON.stringify({ method, args }) });
+    if (res.status === 422) throw new InputError((await res.json()).error);
     if (!res.ok) throw new Error(`store.${method}: ${res.status}`);
     return res.json();
   };
@@ -50,6 +69,13 @@ function storeClient(env) {
 }
 
 const tzOf = (env) => env.TIMEZONE || "Asia/Tashkent";
+
+// The student ID and group the app sends (saved on the student's phone).
+function studentOf(headers) {
+  const sid = (headers.get("X-Student-Id") ?? "").trim();
+  const group = normGroup(headers.get("X-Student-Group"));
+  return { sid: /^\d{4,10}$/.test(sid) ? Number(sid) : null, group: group || null };
+}
 
 export default {
   async fetch(request, env) {
@@ -72,17 +98,24 @@ export default {
       return new Response("ok"); // always 200 so Telegram doesn't resend
     }
 
-    // Mini app: deadlines for the signed-in Telegram user.
-    if (url.pathname === "/api/deadlines") {
+    // Mini app: deadlines and personal rows for the signed-in Telegram user.
+    const recheck = url.pathname === "/api/recheck";
+    if (url.pathname === "/api/deadlines" || recheck) {
+      if (recheck && request.method !== "POST") return new Response("POST only", { status: 405 });
       const user = await validateInitData(request.headers.get("X-Telegram-Init-Data"), env.BOT_TOKEN);
       if (!user) return Response.json({ error: "Open the app from Telegram." }, { status: 401 });
+      const tz = tzOf(env);
       const store = storeClient(env);
-      if (!store) return Response.json({ tz: tzOf(env), deadlines: [] });
+      if (!store) return Response.json({ tz, deadlines: [], personal: [], groups: [], sheets: [] });
       try {
-        const deadlines = await deadlinesForUser(api, store, user.id);
-        return Response.json({ tz: tzOf(env), deadlines }, { headers: { "Cache-Control": "no-store" } });
+        const username = recheck ? await botUsername(api).catch(() => null) : null;
+        const data = await appDataForUser(api, store, user.id, {
+          ...studentOf(request.headers),
+          recheck: recheck ? (sheets) => recheckSheets(sheets, { api, store, tz, username }) : null,
+        });
+        return Response.json({ tz, ...data }, { headers: { "Cache-Control": "no-store" } });
       } catch (e) {
-        console.error(`api/deadlines: ${e.stack ?? e}`);
+        console.error(`${url.pathname}: ${e.stack ?? e}`);
         return Response.json({ error: "Couldn't load deadlines." }, { status: 502 });
       }
     }

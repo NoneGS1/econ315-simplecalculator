@@ -128,12 +128,15 @@ export const helpMessage = () =>
     "• your grade and the final you need, for every course",
     "• predicted GPA",
     "• upcoming deadlines",
+    "• your exam rooms and times: add your student ID once in the Deadlines tab",
     "• course materials, syllabuses and professors' links",
     "In a course's topic, /app also gives you a button straight to that course.",
     "",
-    "Shortcuts in chat: <code>/score 72 85 10</code> · <code>/need A 70 20</code> · /materials · /deadlines",
+    "Shortcuts in chat: <code>/score 72 85 10</code> · <code>/need A 70 20</code> · /materials · /deadlines · /sheets",
     "",
     "<i>Admins: /deadline 05.12 23:59 Title adds a deadline in the current topic, with reminders " +
       "3 days, 1 day and 3 hours before. /deadline_delete id removes one. " +
+      "/sheet link [name] [first exam day] links a Google Sheet of exam rooms (student IDs or groups with rooms " +
+      "and times); /sheet_delete id unlinks it. " +
       "/pin_app pins an Open app button in the current topic.</i>",
   ].join("\n");

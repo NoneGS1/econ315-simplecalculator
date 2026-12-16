@@ -1,24 +1,47 @@
 # econ315-simplecalculator
 
-A Telegram helper bot for the Economics & Data Science, Class of 2028 group chat. It started as a calculator for the ECON315 (Game Theory) 30% component and now also has a class app with grades, deadlines and course materials. It runs on Cloudflare Workers.
+A Telegram helper bot for the Economics & Data Science, Class of 2028 group chat. It started as a calculator for the ECON315 (Game Theory) 30% component and now also has a class app with grades, deadlines, each student's exam rooms and course materials. It runs on Cloudflare Workers.
 
 ## Class app
 
 `/app` (formerly `/calc`, which still works) opens a mini app (`public/app/`) covering all five Fall 2026 courses. It has three tabs at the bottom:
 
-- **Grades**: the predicted grade in every course, the final exam score needed for the next grade, and a credit-weighted GPA. Deadlines due in the next 3 days are shown too. Tap a course to open its page, which has:
+- **Grades**: the predicted grade in every course, the final exam score needed for the next grade, and a credit-weighted GPA. Deadlines and your exams in the next 3 days are shown too. Tap a course to open its page, which has:
   - score inputs and an expected final (a box and a slider);
   - the predicted grade on the university scale;
   - the final needed for every letter grade (tap one to try it);
-  - the course's upcoming deadlines and materials.
-- **Deadlines**: upcoming deadlines from the class groups, grouped into Today, Tomorrow, Next 7 days and Later. Each one is labelled with its course or topic. Tap one to open its topic in the group. The tab icon shows how many are due within 3 days.
+  - the course's upcoming deadlines, your exam room and time for it, and its materials.
+- **Deadlines**: at the top, **Just for you**: your own rows from the sheets linked in your class groups (see [Exam rooms](#exam-rooms)), such as each exam's time and room. Below that, upcoming deadlines from the class groups, grouped into Today, Tomorrow, Next 7 days and Later. Each one is labelled with its course or topic. Tap one to open its topic in the group. The tab icon shows how many deadlines and exams are within 3 days.
 - **Materials**: each course's Drive folder, syllabus post and the professors' links.
 
 Grading weights come from the syllabuses and live in `public/courses.js`, together with the links. Scores are calculated and saved only on the student's own device: in the browser's storage, and also in Telegram's device storage (Bot API 9.0+) in case the browser's storage is cleared. The app follows the Telegram theme (light or dark) and uses Telegram's back button, haptics and "Add to Home Screen".
 
-Deadlines come from `/api/deadlines`. That endpoint checks Telegram's signed init data and only returns deadlines from groups the user is a member of.
+Deadlines come from `/api/deadlines`. That endpoint checks Telegram's signed init data and only returns deadlines, and rows from linked sheets, from groups the user is a member of.
 
 **Opening a page directly.** `https://t.me/<bot>?startapp=<page>` opens the app on a given page: `deadlines`, `materials`, or a course id (`gt`, `cp2`, `ce`, `mgt`, `em`). The bot's buttons use these links in groups. In private chats they open `/app/?page=<page>` instead.
+
+## Exam rooms
+
+Rooms are published in Google Sheets, and not everyone takes an exam in the same room. A group admin links the sheet once, in the topic where updates should go:
+
+```
+/sheet https://docs.google.com/spreadsheets/d/… Final exams 04.01
+```
+
+The name (`Final exams`) is optional. So is the date, which is the first exam day: it's needed when the sheet only gives weekdays ("Monday M-1 9:45 AM"), as the university's room distribution does. Without it, the app shows "Monday, 09:45" and can't count down. The bot posts the result in the topic, with a **Find my room** button.
+
+Students add their student ID once in the app (Deadlines tab). It's saved on their phone and sent only to look up their rows. The app then shows each of their exams with its time, room and seat, and the exam is also listed on the course page and under Due soon. Anyone in the group can look up any ID, just as anyone with the link can read the sheet.
+
+**Sheets the bot can read.** The sheet must be shared as **Anyone with the link** (Viewer). Downloads may be turned off. The bot finds the column of student IDs (or of group codes such as `JED3`) by itself, and reads either layout:
+
+- one row per student, with a pair of columns per exam slot (the room, then the course). The day and time come from the slot's header, as in the university's room distribution;
+- one row per exam, task or session, with columns such as Course, Date, Time, Room and Seat. A Deadline column works too, for deadlines that differ between students.
+
+Without a tab in the link (`#gid=…`), every tab is read and tabs without IDs, such as a summary, are skipped. Only students who take at least one of our courses are kept, with every exam they have in the sheet. Courses are recognised by their code first, so another department's "MATH303 Game Theory" isn't taken for ECON315. Names are never stored, only the ID or group, course, time, room and seat. A sheet of groups (`Group | Room | Time`) works too: students then pick their group in the app.
+
+**Changes.** Sheets aren't read on a timer. They're read when linked, and again when someone taps **Recheck** in the app. One download serves everyone for 2 minutes, however many people tap. When a recheck finds that rooms or times changed, the app marks each changed exam with its old room or time for 3 days ("Moved from MATH 106"), and the bot posts one short notice in the topic, at most every 2 hours. If the sheet can't be read any more (for example, it's no longer shared), the app keeps showing the last rows it read and says why.
+
+`/sheets` lists the linked sheets, `/sheet_delete <id>` unlinks one, and `/sheet` with the same link again updates it (for example, with a new name or first exam day).
 
 ## Commands
 
@@ -28,7 +51,7 @@ Deadlines come from `/api/deadlines`. That endpoint checks Telegram's signed ini
 | Any chat | `@YourBot 72 85 10` or `@YourBot need A 70 20` (don't send it; read the popup) | Only you, until you tap the result to post it |
 | Private chat with the bot | `/score 72 85 10` | Only you |
 
-The `/` menu shows just `/app` and `/help`. `/score`, `/need`, `/materials` and `/deadlines` still work and are listed in `/help`. In a course's topic, `/app` also gives a button straight to that course.
+The `/` menu shows just `/app` and `/help`. `/score`, `/need`, `/materials`, `/deadlines` and `/sheets` still work and are listed in `/help`. In a course's topic, `/app` also gives a button straight to that course.
 
 **Game Theory component.** `/score` and `/need` calculate the ECON315 30% component:
 
@@ -69,7 +92,7 @@ The list shows each deadline's topic. The bot learns a topic's name when `/deadl
 
 4. Open `https://econ315-score-bot.<your-subdomain>.workers.dev/setup` once. This:
    - registers the Telegram webhook;
-   - registers the `/app` and `/help` commands (admins also see `/deadline`, `/deadline_delete` and `/pin_app`);
+   - registers the `/app` and `/help` commands (admins also see `/deadline`, `/deadline_delete`, `/pin_app`, `/sheet`, `/sheets` and `/sheet_delete`);
    - adds an **App** menu button in private chats;
    - fills in the bot's description and short description, but only if they are empty, so texts written in @BotFather are kept.
 
@@ -77,7 +100,7 @@ The list shows each deadline's topic. The bot learns a topic's name when `/deadl
 5. Mini app: in @BotFather, open your bot → **Bot Settings** → **Configure Mini App** → enable it with the URL `https://econ315-score-bot.<your-subdomain>.workers.dev/app/`. This makes the app's buttons and `t.me/<bot>?startapp` links work in groups.
 6. Add the bot to the group and **make it an admin** with the "Delete messages" right. The admin role lets it send ephemeral messages reliably, and lets it see topic names. The delete right lets it remove commands that people typed visibly.
 
-Deadlines and topic names live in a SQLite Durable Object (`Store`), and a cron trigger checks for reminders every 15 minutes. Both are declared in `wrangler.toml`, so a deploy creates them.
+Deadlines, topic names and the rows read from linked sheets live in a SQLite Durable Object (`Store`), which also does the reading. A cron trigger checks for deadline reminders every 15 minutes. Both are declared in `wrangler.toml`, so a deploy creates them.
 
 Logs: `npx wrangler tail`, or the Worker's **Logs** tab in the dashboard.
 

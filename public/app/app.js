@@ -1,5 +1,7 @@
-// Class app: predicted grades, the final you need, GPA, deadlines and course
-// materials. Scores are calculated and saved on the student's device only.
+// Class app: predicted grades, the final you need, GPA, deadlines, your exam
+// rooms and course materials. Scores are calculated and saved on the student's
+// device only; so is the student ID, which is sent only to look up their rows
+// in the sheets linked in their class groups.
 
 import { fmt } from "/calc.js";
 import { COURSES, GRADES, courseFor, courseTotal, finalNeeded, gpa, letterFor } from "/courses.js";
@@ -19,6 +21,7 @@ const haptic = {
   select: () => can("6.1") && attempt(() => tg.HapticFeedback.selectionChanged()),
   tap: () => can("6.1") && attempt(() => tg.HapticFeedback.impactOccurred("light")),
   done: () => can("6.1") && attempt(() => tg.HapticFeedback.notificationOccurred("success")),
+  warn: () => can("6.1") && attempt(() => tg.HapticFeedback.notificationOccurred("error")),
 };
 
 // ---- saved scores (this device only) -----------------------------------------
@@ -27,6 +30,8 @@ const blank = () => ({ values: {}, final: 70 });
 let state;
 
 const score = (v) => (typeof v === "number" && v >= 0 && v <= 100 ? v : null);
+const SID_RE = /^\d{4,10}$/;
+const normGroup = (g) => String(g ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12);
 
 // Takes saved data (possibly from an older version) and keeps only valid scores.
 function adopt(saved = {}) {
@@ -34,6 +39,9 @@ function adopt(saved = {}) {
   delete state.tab; // older versions remembered the open tab
   if (state.ungraded !== 0) state.ungraded = 100;
   if (!state.courses || typeof state.courses !== "object") state.courses = {};
+  // Student ID and group, for exam rooms (see "Just for you" on the Deadlines tab).
+  state.sid = SID_RE.test(String(state.sid ?? "")) ? String(state.sid) : null;
+  state.group = typeof state.group === "string" && normGroup(state.group) === state.group && state.group ? state.group : null;
   for (const c of COURSES) {
     const old = state.courses[c.id] ?? {};
     const values = {};
@@ -88,11 +96,13 @@ function restoreFromDevice() {
     try {
       const saved = JSON.parse(value);
       if ((saved.savedAt ?? 0) <= (state.savedAt ?? 0)) return;
+      const who = `${state.sid}|${state.group}`;
       adopt(saved);
       try {
         localStorage.setItem(KEY, value);
       } catch {}
-      render({ animate: false });
+      if (`${state.sid}|${state.group}` !== who) refreshData();
+      else render({ animate: false });
     } catch {}
   }));
 }
@@ -115,6 +125,8 @@ const ICONS = {
   sheet: '<rect x="3" y="3" width="18" height="18" rx="2.5"/><path d="M3 9h18M3 15h18M9 3v18"/>',
   phone: '<rect x="6" y="2" width="12" height="20" rx="3"/><path d="M12 8.5v6M9 11.5h6"/>',
   lock: '<rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/>',
+  idcard: '<rect x="2.5" y="4.5" width="19" height="15" rx="2.5"/><circle cx="8.5" cy="11" r="2.3"/><path d="M5.3 16.3c.6-1.5 1.7-2.3 3.2-2.3s2.6.8 3.2 2.3M14.5 9.5h4M14.5 13h3"/>',
+  refresh: '<path d="M20.5 12a8.5 8.5 0 1 1-2.5-6"/><path d="M20.5 3.5V8H16"/>',
   chevron: '<path d="m9 6 6 6-6 6"/>',
   back: '<path d="m15 5-7 7 7 7"/>',
 };
@@ -152,21 +164,52 @@ function nextGrade(c, total = totalOf(c)) {
 // Grade bands from F (0–40) up to A+ (93–100), for the scale under the result.
 const BANDS = [...GRADES].reverse().map((g, i, all) => ({ ...g, to: all[i + 1]?.min ?? 100 }));
 
-// ---- deadlines (from the bot; needs Telegram's signed init data) ---------------
-let deadlinesPromise;
-function loadDeadlines() {
-  if (!tg?.initData) return Promise.resolve({ error: "Open the app from Telegram to see your class deadlines." });
-  deadlinesPromise ??= fetch("/api/deadlines", { headers: { "X-Telegram-Init-Data": tg.initData } })
+// ---- data from the bot (needs Telegram's signed init data) -----------------------
+// Deadlines of the student's class groups and, with their student ID (or
+// group), their own rows from the sheets linked there: exam rooms and times.
+function request(path, method = "GET") {
+  const headers = { "X-Telegram-Init-Data": tg.initData };
+  if (state.sid) headers["X-Student-Id"] = state.sid;
+  if (state.group) headers["X-Student-Group"] = state.group;
+  return fetch(path, { method, headers })
     .then(async (res) => (res.ok ? res.json() : { error: (await res.json().catch(() => ({}))).error || "Couldn't load deadlines." }))
     .catch(() => ({ error: "Couldn't load deadlines. Check your connection." }));
-  return deadlinesPromise;
 }
 
-// Runs `fn` with the deadlines, unless the page changed in the meantime.
+let dataPromise;
+function loadData() {
+  if (!tg?.initData) return Promise.resolve({ error: "Open the app from Telegram to see your class deadlines." });
+  dataPromise ??= request("/api/deadlines");
+  return dataPromise;
+}
+
+// Runs `fn` with the data, unless the page changed in the meantime.
 let renderId = 0;
-function whenDeadlines(fn) {
+function whenData(fn) {
   const id = renderId;
-  loadDeadlines().then((r) => id === renderId && fn(r));
+  loadData().then((r) => id === renderId && fn(r));
+}
+
+// Loads the data again (after the student ID changed), or with `recheck`,
+// asks the bot to read the linked sheets again first. The page keeps showing
+// the old data until the new data is here.
+let busy = null; // "load" or "recheck" while a request runs
+let lastRecheck = null; // what the last Recheck found, shown under the list
+function refreshData({ recheck = false } = {}) {
+  if (busy) return;
+  if (!tg?.initData) return void render({ animate: false });
+  busy = recheck ? "recheck" : "load";
+  render({ animate: false });
+  request(recheck ? "/api/recheck" : "/api/deadlines", recheck ? "POST" : "GET").then((r) => {
+    busy = null;
+    if (recheck) lastRecheck = r.error ? { error: r.error } : { ...r.recheck, at: Date.now() };
+    if (!(recheck && r.error)) dataPromise = Promise.resolve(r);
+    if (recheck) (r.error || r.recheck?.failed ? haptic.warn : haptic.done)();
+    loadData().then((d) => {
+      soonCount = dueSoon(d).length;
+      render({ animate: false });
+    });
+  });
 }
 
 const tzName = (tz) => tz.split("/").pop().replace(/_/g, " ");
@@ -215,7 +258,74 @@ function groupDeadlines(list, tz, now = Date.now()) {
   return groups.filter(([, items]) => items.length);
 }
 
-const dueSoon = (r) => (r.deadlines ?? []).filter((d) => d.due - Date.now() < 3 * DAY);
+// ---- your rows from linked sheets (exam rooms and the like) ----------------------
+const courseById = (id) => COURSES.find((c) => c.id === id) ?? null;
+
+function ago(ms, now = Date.now()) {
+  const min = Math.round((now - ms) / 6e4);
+  if (min < 1) return "just now";
+  if (min < 60) return `${min} min ago`;
+  if (min < 48 * 60) return `${Math.round(min / 60)} h ago`;
+  return `${Math.round(min / 1440)} days ago`;
+}
+
+// "Mon 4 Jan, 09:45–11:45", "Tomorrow" (no time given) or, for sheets
+// without dates, "Monday, 09:45–11:45".
+function whenText(e, tz, { timeOnly = false } = {}) {
+  const end = e.end ? `–${e.end}` : "";
+  if (e.due) {
+    const text = dueText(tz, e.due);
+    if (e.allDay) return text.split(", ")[0];
+    return `${timeOnly ? text.split(", ").pop() : text}${end}`;
+  }
+  return [e.day, e.start ? `${e.start}${end}` : ""].filter(Boolean).join(", ");
+}
+
+// "New", or "Moved from MATH 106" from the values a recheck replaced.
+function changeText(c, tz) {
+  if (c.new) return "New";
+  const was = [];
+  if ("room" in c) was.push(c.room || "no room");
+  else if ("seat" in c) was.push(c.seat ? `seat ${c.seat}` : "no seat");
+  if ("due" in c || "day" in c || "start" in c) {
+    const day = c.due ? fmtIn(tz, { weekday: "short", day: "numeric", month: "short" }).format(c.due) : c.day;
+    was.push([day, c.start].filter(Boolean).join(", ") || "no time");
+  }
+  return was.length ? `Moved from ${was.join(" · ")}` : "Changed";
+}
+
+// One of the student's rows: when it starts, what it is, and where.
+// `tag` adds the sheet's name; on a course page the sheet's name is the title.
+function entryRow(e, tz, { tag = false, inCourse = false, timeOnly = false } = {}) {
+  const course = courseById(e.course);
+  const title = inCourse ? e.sheet : course ? `${course.emoji} ${course.short}` : e.title;
+  let tile;
+  if (!e.due) tile = `<div class="due"><b>${esc((e.day ?? "").slice(0, 3)) || "–"}</b><small>${esc(e.start ?? "")}</small></div>`;
+  else if (e.due <= Date.now()) tile = '<div class="due soon"><b>Now</b><small>started</small></div>';
+  else {
+    const left = timeLeft(e.due);
+    tile = `<div class="due ${left.urgency}"><b>${left.text}</b><small>left</small></div>`;
+  }
+  // The time range stays on one line: "Tomorrow, 09:45–11:45".
+  const full = whenText(e, tz, { timeOnly });
+  const cut = full.lastIndexOf(", ");
+  const when = cut < 0 ? esc(full) : `${esc(full.slice(0, cut + 1))} <span class="nw">${esc(full.slice(cut + 2))}</span>`;
+  const sub = [tag && !inCourse ? `<span class="tag">${esc(e.sheet)}</span>` : "", when].filter(Boolean).join(" · ");
+  const where = e.room || e.seat
+    ? `<div class="where">${e.room ? `<b>${esc(e.room)}</b>` : ""}<small>${e.seat ? `seat ${esc(e.seat)}` : "room"}</small></div>`
+    : "";
+  return `<div class="row static">
+      ${tile}
+      <div class="body"><div class="t">${esc(title)}</div>${sub ? `<div class="s">${sub}</div>` : ""}
+        ${e.changed ? `<span class="changed">${esc(changeText(e.changed, tz))}</span>` : ""}</div>
+      ${where}</div>`;
+}
+
+// Deadlines and your rows (exams…) within the next 3 days, soonest first.
+const dueSoon = (r) => [
+  ...(r.deadlines ?? []).map((d) => ({ due: d.due, row: (tz) => deadlineRow(d, tz) })),
+  ...(r.personal ?? []).filter((e) => e.due).map((e) => ({ due: e.due, row: (tz) => entryRow(e, tz, { tag: true }) })),
+].filter((x) => x.due - Date.now() < 3 * DAY).sort((a, b) => a.due - b.due);
 
 // ---- materials ----------------------------------------------------------------
 const LINK_KINDS = {
@@ -322,6 +432,16 @@ document.addEventListener("click", (e) => {
   const action = e.target.closest("[data-action]")?.dataset.action;
   if (action === "back") go({ course: null });
   if (action === "home") attempt(() => tg.addToHomeScreen());
+  if (action === "recheck") {
+    haptic.tap();
+    refreshData({ recheck: true });
+  }
+  if (action === "edit-me" || action === "cancel-me") {
+    haptic.select();
+    editingMe = action === "edit-me";
+    render({ animate: false });
+    if (editingMe) $("[data-form=me] input, [data-form=me] select")?.focus();
+  }
   const goTab = e.target.closest("[data-go-tab]")?.dataset.goTab;
   if (goTab) {
     haptic.select();
@@ -394,13 +514,25 @@ function renderGrades() {
     <div id="home-screen">${homeScreenRow()}</div>
     <p class="foot">${icon("lock")} Your scores are saved only on this device.</p>`;
 
-  whenDeadlines((r) => {
+  whenData((r) => {
     const soon = dueSoon(r).slice(0, 3);
-    if (!soon.length) return;
-    $("#soon").innerHTML = `<h2 class="section-head">Due soon<button data-go-tab="deadlines">All deadlines</button></h2>
-      <section class="card list deadlines">${soon.map((d) => deadlineRow(d, r.tz)).join("")}</section>`;
+    // Sheets of rooms are linked, but the student hasn't said who they are yet.
+    const ask = r.sheets?.length && !state.sid && !state.group
+      ? `<section class="card list icons"><button class="row" data-go-tab="deadlines">
+          <div class="tile idc">${icon("idcard")}</div>
+          <div class="body"><div class="t">Find your exam room</div><div class="s">${esc(sheetNames(r.sheets))} · add your student ID</div></div>
+          ${chevron}</button></section>`
+      : "";
+    if (!soon.length && !ask) return;
+    $("#soon").innerHTML = (soon.length
+      ? `<h2 class="section-head">Due soon<button data-go-tab="deadlines">All deadlines</button></h2>
+        <section class="card list deadlines">${soon.map((x) => x.row(r.tz)).join("")}</section>`
+      : '<div class="gap"></div>') + ask;
   });
 }
+
+const sheetNames = (sheets) => (sheets.length === 1 ? sheets[0].label : `${sheets[0].label} and ${sheets.length - 1} more`);
+const verb = (sheets, one, many) => (sheets.length === 1 ? one : many);
 
 // "Add to Home Screen" (Bot API 8.0), offered only when the icon isn't there yet.
 let homeStatus = null;
@@ -433,13 +565,18 @@ function renderDeadlines() {
   view.innerHTML = `
     <header class="page-head"><h1 class="title">Deadlines</h1>
       <p class="subtitle" id="dl-sub">From your class groups</p></header>
+    <div id="me"></div>
     <div id="dl-body">${skeleton}</div>`;
-  whenDeadlines((r) => {
+  whenData((r) => {
     const body = $("#dl-body");
     if (r.error) return void (body.innerHTML = emptyState("🔒", "Can't show deadlines here", esc(r.error)));
     $("#dl-sub").textContent = `From your class groups · ${tzName(r.tz)} time`;
+    $("#me").innerHTML = meSection(r);
     if (!r.deadlines.length) {
-      return void (body.innerHTML = emptyState("🎉", "No upcoming deadlines", "Admins add them with /deadline in the group."));
+      body.innerHTML = r.sheets?.length
+        ? '<h2 class="section-head">Class deadlines</h2><p class="note flat">No upcoming deadlines. 🎉 Admins add them with /deadline in the group.</p>'
+        : emptyState("🎉", "No upcoming deadlines", "Admins add them with /deadline in the group.");
+      return;
     }
     body.innerHTML = groupDeadlines(r.deadlines, r.tz).map(([label, items]) => `
       <h2 class="section-head">${label}<span class="aside">${items.length}</span></h2>
@@ -447,6 +584,115 @@ function renderDeadlines() {
       .join("") + '<p class="note">Tap a deadline to open its topic in the group. The bot reminds that topic 3 days, 1 day and 3 hours before.</p>';
   });
 }
+
+// ---- "Just for you": the student's rows from linked sheets ---------------------------
+let editingMe = false;
+
+function meSection(r) {
+  const sheets = r.sheets ?? [];
+  if (!sheets.length) return "";
+  if (editingMe || (!state.sid && !state.group)) return meForm(r);
+  const who = [state.sid ? `ID ${state.sid}` : "", state.group ? `Group ${state.group}` : ""].filter(Boolean).join(" · ");
+  const bar = `<section class="card list icons"><button class="row" data-action="edit-me">
+      <div class="tile idc">${icon("idcard")}</div>
+      <div class="body"><div class="t">${esc(who)}</div><div class="s">Saved on this phone</div></div>
+      <span class="val">Change</span></button></section>`;
+
+  let rows;
+  if (busy === "load") rows = `<h2 class="section-head">${esc(sheets[0].label)}</h2>${skeleton}`;
+  else if (!r.personal?.length) {
+    rows = emptyState("🔍", `Nothing for ${esc(who)}`,
+      `${esc(sheetNames(sheets))} ${verb(sheets, "has", "have")} no rows for you. Check the number, or tap Recheck if the sheet was just updated.`);
+  } else {
+    // One section per sheet, in the order the server sent (soonest first).
+    const bySheet = new Map();
+    for (const e of r.personal) bySheet.set(e.sheet, [...(bySheet.get(e.sheet) ?? []), e]);
+    rows = [...bySheet].map(([label, items]) => {
+      const link = items[0].link;
+      return `<h2 class="section-head">${esc(label)}${link ? `<a href="${esc(link)}" data-link>Open sheet</a>` : ""}</h2>
+        <section class="card list deadlines">${items.map((e) => entryRow(e, r.tz)).join("")}</section>`;
+    }).join("");
+  }
+  return `<h2 class="section-head">Just for you</h2>${bar}${rows}${syncLine(r)}`;
+}
+
+function meForm(r) {
+  const sheets = r.sheets ?? [];
+  const groups = r.groups ?? [];
+  const byId = sheets.some((s) => s.who !== "group");
+  const title = byId ? "Find your exam room" : "Find your group's room";
+  const linked = `${esc(sheetNames(sheets))} ${verb(sheets, "is", "are")} linked in your class group.`;
+  const text = byId
+    ? `${linked} Add your student ID once to see your own rooms and times.`
+    : `${linked} Pick your group once to see its rooms and times.`;
+  const options = groups.map((g) => `<option value="${esc(g)}"${g === state.group ? " selected" : ""}>${esc(g)}</option>`).join("");
+  return `<section class="card me-form">
+      <div class="me-top"><div class="tile idc">${icon("idcard")}</div>
+        <div><b>${title}</b><p>${text}</p></div></div>
+      <form class="me-fields" data-form="me" novalidate>
+        ${byId ? `<input class="num" name="sid" inputmode="numeric" autocomplete="off" maxlength="10" enterkeyhint="done"
+          placeholder="Your 6-digit ID" value="${esc(state.sid ?? "")}" aria-label="Student ID">` : ""}
+        ${groups.length ? `<select class="num" name="group" aria-label="Your group">
+          <option value="">${byId ? "Group (optional)" : "Choose your group"}</option>${options}</select>` : ""}
+        <button class="btn" type="submit">Save</button>
+      </form>
+      <p class="me-note" id="me-note">Saved on this phone, and sent only to look up your rows.</p>
+      ${editingMe ? '<button class="link-btn" data-action="cancel-me">Cancel</button>' : ""}
+    </section>`;
+}
+
+// When the sheets were read, and the Recheck button.
+function syncLine(r) {
+  const sheets = r.sheets ?? [];
+  let text;
+  if (busy === "recheck") text = "Reading the sheet again…";
+  else if (lastRecheck?.error) text = `⚠️ ${esc(lastRecheck.error)}`;
+  else if (lastRecheck && !lastRecheck.failed && lastRecheck.checked) {
+    const changes = lastRecheck.changed;
+    text = `Checked ${ago(lastRecheck.at)} · ${changes ? `${changes} change${changes === 1 ? "" : "s"}` : "no changes"}`;
+  } else if (lastRecheck && !lastRecheck.failed && lastRecheck.waiting) {
+    text = "Already up to date: the sheet was read in the last 2 minutes";
+  } else {
+    const failed = sheets.filter((s) => s.error);
+    const read = Math.min(...sheets.map((s) => s.checkedAt ?? 0));
+    text = failed.length
+      ? `⚠️ ${esc(failed.length === 1 && sheets.length === 1 ? "" : `${failed[0].label}: `)}${esc(failed[0].error)}`
+      : `${esc(sheetNames(sheets))} · read ${read ? ago(read) : "once"}`;
+  }
+  return `<div class="sync"><span>${text}</span>
+    <button class="btn ghost${busy === "recheck" ? " spin" : ""}" data-action="recheck"${busy ? " disabled" : ""}>${icon("refresh")}Recheck</button></div>`;
+}
+
+function saveMe(form) {
+  const input = form.elements.sid;
+  const sid = input ? input.value.replace(/\s+/g, "") : state.sid ?? "";
+  const group = form.elements.group ? normGroup(form.elements.group.value) : state.group ?? "";
+  const note = $("#me-note");
+  const refuse = (text) => {
+    input?.classList.add("bad");
+    if (note) note.textContent = text;
+    haptic.warn();
+  };
+  if (input && sid && !SID_RE.test(sid)) return refuse("A student ID is 4 to 10 digits, like the one on your student card.");
+  if (!sid && !group && !editingMe) return refuse(input ? "Type your student ID first." : "Choose your group first.");
+  state.sid = sid || null;
+  state.group = group || null;
+  editingMe = false;
+  lastRecheck = null;
+  save();
+  haptic.done();
+  refreshData();
+}
+
+document.addEventListener("submit", (e) => {
+  const form = e.target.closest("[data-form=me]");
+  if (!form) return;
+  e.preventDefault();
+  saveMe(form);
+});
+document.addEventListener("input", (e) => {
+  if (e.target.name === "sid") e.target.classList.remove("bad");
+});
 
 // ---- Materials tab ------------------------------------------------------------------
 function renderMaterials() {
@@ -602,11 +848,17 @@ function renderCourse(c) {
   lastLetter = undefined;
   setFinal(s.final, null);
 
-  whenDeadlines((r) => {
-    const mine = (r.deadlines ?? []).filter((d) => courseFor(d.title, d.topic) === c).slice(0, 3);
+  whenData((r) => {
+    // This course's deadlines and the student's own rows (e.g. the exam room).
+    const mine = [
+      ...(r.personal ?? []).filter((e) => e.course === c.id)
+        .map((e) => ({ due: e.due ?? Infinity, row: entryRow(e, r.tz, { inCourse: true }) })),
+      ...(r.deadlines ?? []).filter((d) => courseFor(d.title, d.topic) === c)
+        .map((d) => ({ due: d.due, row: deadlineRow(d, r.tz, { tag: false }) })),
+    ].sort((a, b) => a.due - b.due).slice(0, 4);
     if (!mine.length) return;
     $("#course-deadlines").innerHTML = `<h2 class="section-head">Upcoming</h2>
-      <section class="card list deadlines">${mine.map((d) => deadlineRow(d, r.tz, { tag: false })).join("")}</section>`;
+      <section class="card list deadlines">${mine.map((x) => x.row).join("")}</section>`;
   });
 }
 
@@ -687,7 +939,7 @@ if (inTg) {
 
 render({ animate: false });
 if (device) restoreFromDevice();
-loadDeadlines().then((r) => {
+loadData().then((r) => {
   soonCount = dueSoon(r).length;
   if (soonCount) renderTabbar();
 });
