@@ -378,3 +378,45 @@ test("/api/deadlines and /api/recheck with a student ID", async () => {
     globalThis.fetch = realFetch;
   }
 });
+
+test("commands and the menu button are registered again only after they change", async () => {
+  const obj = new Store({ storage: { sql: sqlite() } });
+  const env = {
+    BOT_TOKEN: TOKEN, TIMEZONE: TZ,
+    STORE: { idFromName: () => "main", get: () => ({ fetch: (url, init) => obj.fetch(new Request(url, init)) }) },
+  };
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const method = String(url).split("/").pop();
+    calls.push(method);
+    const result = method === "getChatMember" ? { status: "member" } : method === "getMe" ? { username: "Econ315Bot" } : true;
+    return Response.json({ ok: true, result });
+  };
+  try {
+    // Each origin stands for a fresh Worker instance (the check runs once per instance and app URL).
+    const call = (origin) => worker.fetch(new Request(`${origin}/api/deadlines`, { headers: { "X-Telegram-Init-Data": initData() } }), env);
+    const registered = () => calls.filter((m) => m === "setMyCommands" || m === "setChatMenuButton").length;
+
+    assert.equal((await call("https://first.workers.dev")).status, 200);
+    assert.equal(registered(), 3); // commands for everyone, for admins, and the menu button
+    assert.equal(obj.db.getMeta("setup")?.length > 0, true);
+    await call("https://first.workers.dev");
+    assert.equal(registered(), 3); // same instance: not checked again
+
+    // A different app URL means a different menu button, so it registers again.
+    const version = obj.db.getMeta("setup");
+    await call("https://second.workers.dev");
+    assert.equal(registered(), 6);
+    assert.notEqual(obj.db.getMeta("setup"), version);
+
+    // /setup stores the version too, so the next request finds it and skips.
+    const setup = await worker.fetch(new Request("https://third.workers.dev/setup"), env);
+    assert.equal((await setup.json()).ok, true);
+    assert.equal(registered(), 9);
+    await call("https://third.workers.dev");
+    assert.equal(registered(), 9);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

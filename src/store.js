@@ -150,6 +150,16 @@ export class DeadlineStore {
     )`);
     this.rows("CREATE INDEX IF NOT EXISTS entries_by_id ON entries (lo, hi)");
     this.rows("CREATE INDEX IF NOT EXISTS entries_by_group ON entries (grp)");
+    // Small settings, e.g. which version of the command menu Telegram has.
+    this.rows("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)");
+  }
+
+  getMeta(key) {
+    return this.rows("SELECT v FROM meta WHERE k = ?", key)[0]?.v ?? null;
+  }
+
+  setMeta(key, value) {
+    this.rows("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)", key, value);
   }
 
   rows(query, ...params) {

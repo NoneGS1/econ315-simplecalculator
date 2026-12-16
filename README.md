@@ -96,7 +96,7 @@ The list shows each deadline's topic. The bot learns a topic's name when `/deadl
    - adds an **App** menu button in private chats;
    - fills in the bot's description and short description, but only if they are empty, so texts written in @BotFather are kept.
 
-   Repeat this step whenever the token or the command list changes.
+   Repeat this step if the token changes. When a deploy changes the commands or the app's address, the bot registers them again by itself on its next message or app request, so there's no need to open `/setup` after each deploy.
 5. Mini app: in @BotFather, open your bot → **Bot Settings** → **Configure Mini App** → enable it with the URL `https://econ315-score-bot.<your-subdomain>.workers.dev/app/`. This makes the app's buttons and `t.me/<bot>?startapp` links work in groups.
 6. Add the bot to the group and **make it an admin** with the "Delete messages" right. The admin role lets it send ephemeral messages reliably, and lets it see topic names. The delete right lets it remove commands that people typed visibly.
 
