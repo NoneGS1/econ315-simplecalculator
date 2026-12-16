@@ -3,6 +3,17 @@
 All notable changes to the Economics & Data Science, Class of 2028 helper bot.
 Newest first. Each entry links to its pull request.
 
+## 2026-12-16
+
+### Added
+- **Your exam rooms in the app** ([#14](https://github.com/NoneGS1/econ315-simplecalculator/pull/14)):
+  - Admins link the Google Sheet of rooms with `/sheet <link> [name] [first exam day]`, in the topic where updates should go. The bot reads the university's room distribution as it is, and other layouts too: one row per exam, task or group session.
+  - Add your student ID once in the Deadlines tab. It's saved on your phone. The app then shows each of your exams with its time and room, under **Just for you**. Your exams also appear under Due soon and on each course's page.
+  - Sheets of groups work too: pick your group in the app.
+  - Deadlines that differ between students can come from a sheet the same way.
+  - `/sheets` lists the linked sheets, and `/sheet_delete` unlinks one.
+- **Recheck** ([#14](https://github.com/NoneGS1/econ315-simplecalculator/pull/14)): tap it in the app to read the sheet again. Sheets are never read on a timer, only when linked and when someone taps Recheck, and one read serves everyone for 2 minutes. Changed rooms and times are marked with what they were ("Moved from MATH 106"), and the bot posts one short notice in the topic, at most every 2 hours.
+
 ## 2026-12-15
 
 ### Added
