@@ -329,7 +329,47 @@ button { font: inherit; color: inherit; }
   color: var(--hint); font-size: 12.5px; }
 
 /* ---- Hero tab (testing): grades and attendance ------------------------------ */
-.sem-row { margin: -6px 4px 14px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* GPA: the overall figure, a line chart by semester, and the semesters as a list */
+.hgpa { --inset: 16px; }
+.gpa-body { padding: 14px 16px 6px; }
+.gpa-label { color: var(--hint); font-size: 13.5px; font-weight: 500; }
+.gpa-big { margin: 2px 0 3px; font-size: 48px; font-weight: 700; line-height: 1; letter-spacing: -.03em; }
+.gpa-meta { color: var(--hint); font-size: 13.5px; }
+.gpa-chart { position: relative; height: 176px; margin: 8px -4px 0; touch-action: pan-y; user-select: none;
+  -webkit-user-select: none; border-radius: 10px; outline: none; }
+.gpa-chart:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
+.gpa-chart.wait { display: grid; place-items: center; color: var(--hint); font-size: 13.5px; }
+.gpa-chart svg { display: block; overflow: visible; font-family: inherit; }
+.gpa-chart .grid { stroke: var(--sep); stroke-width: 1; shape-rendering: crispEdges; }
+.gpa-chart .tick { fill: var(--hint); font-size: 11px; text-anchor: end; font-variant-numeric: tabular-nums; }
+.gpa-chart .xl { fill: var(--hint); font-size: 11px; text-anchor: middle; font-variant-numeric: tabular-nums; }
+.gpa-chart .ln { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.gpa-chart .ln.est { stroke-dasharray: 4 5; }
+.gpa-chart .dot { fill: var(--accent); stroke: var(--card); stroke-width: 2; }
+.gpa-chart .dot.est { fill: var(--card); stroke: var(--accent); }
+.gpa-chart .cross { stroke: var(--hint); stroke-width: 1; opacity: .55; }
+.gpa-chart .val { fill: var(--text); font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.gpa-chart .val .so { fill: var(--hint); font-weight: 500; }
+.gpa-tip { position: absolute; z-index: 2; display: grid; gap: 1px; padding: 7px 11px 8px; border-radius: 11px; pointer-events: none;
+  white-space: nowrap; line-height: 1.2; background: var(--card); border: .5px solid var(--sep);
+  box-shadow: 0 6px 20px -4px rgb(0 0 0 / .22); }
+.gpa-tip b { font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.gpa-tip span { font-size: 13px; font-weight: 500; }
+.gpa-tip small { color: var(--hint); font-size: 12px; }
+.hsems .gp { flex: none; text-align: right; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.hsems .gp b { display: block; font-size: 17px; font-weight: 700; }
+.hsems .gp small { display: block; color: var(--hint); font-size: 12px; font-weight: 500; }
+.delta i { margin-right: 3px; font-size: 9px; font-style: normal; vertical-align: 1px; }
+.delta.up i { color: var(--g-a); }
+.delta.down i { color: var(--g-f); }
+
+.sem-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: -6px 4px 14px;
+  scroll-margin-top: 12px; }
+#hero-gpa:not(:empty) + .sem-row { margin-top: 22px; }
+.sem-gpa { flex: none; margin-right: 12px; color: var(--hint); font-size: 14px; white-space: nowrap; }
+.sem-gpa b { color: var(--text); font-weight: 700; font-variant-numeric: tabular-nums; }
 .sem-pick { -webkit-appearance: none; appearance: none; max-width: 100%; height: 34px; padding: 0 34px 0 14px; border: 0;
   border-radius: 999px; font: inherit; font-size: 15px; font-weight: 600; color: var(--link); cursor: pointer;
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238a8a8e' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 11px center / 15px;

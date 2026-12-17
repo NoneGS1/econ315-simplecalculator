@@ -45,10 +45,13 @@ Without a tab in the link (`#gid=…`), every tab is read and tabs without IDs, 
 
 ## Hero tab (testing)
 
-The **Hero** tab shows a student's grades and attendance from Hero (`newuzbekistan.hero.study`), the university's learning platform, for any of their semesters. While this is tested, only admins of the class groups get the tab, plus anyone listed in the optional `HERO_TESTERS` secret (see [Setup](#setup)). Everyone else doesn't see it, and their app never contacts Hero.
+The **Hero** tab shows a student's grades and attendance from Hero (`newuzbekistan.hero.study`), the university's learning platform, for any of their semesters, and their GPA semester by semester. While this is tested, only admins of the class groups get the tab, plus anyone listed in the optional `HERO_TESTERS` secret (see [Setup](#setup)). Everyone else doesn't see it, and their app never contacts Hero.
 
 - **Connect Hero** asks for the Hero email and password once. The app logs in to Hero's API straight from the phone, the same way Hero's own website does. The password isn't saved anywhere. Only Hero's login token is kept, in the app's storage on that phone. Nothing from Hero passes through the bot's server.
-- **Semesters.** The tab opens on the semester going on now (between semesters, the one that just ended). The menu at the top switches to any other semester Hero has.
+- **GPA.** At the top: the overall GPA of the semesters that are over, then a line chart of the GPA by semester. Tap a point (or drag along the chart, or use the arrow keys) to see that semester's GPA, credits and number of courses. **Show N semesters** lists the same numbers, newest first, with how much each semester went up or down from the one before; tap a semester to see its courses. The semester going on now has a GPA **so far** (a hollow point on a dashed line): courses with a final grade count with it, the others with the final grade they're heading for, taking the exam to go as well as the admission rating (before that, the ratings or average so far).
+
+  Hero doesn't send a GPA, so the app works it out the university's way: each final grade gives its points on the 4.5 scale (A+ 4.5, A 4, B+ 3.5, B 3, C+ 2.75, C 2.5, D 2, F 0), averaged by credits. The credits are the ECTS credits in Hero's list of subjects (its "My subjects" page), found by Hero's subject ID, else by name. Courses with no credits there (such as Physical Education) don't count, and the tab says how many were left out; if Hero sends no credits at all, every course counts the same, and the tab says that too.
+- **Semesters.** The tab opens on the semester going on now (between semesters, the one that just ended). The menu below the GPA switches to any other semester Hero has, and shows that semester's GPA.
 - **The list.** Each course shows its grade so far: the final grade with its letter on the university scale, or else the exam, the admission rating, or the latest rating or average. Below that are its absences and how many more are allowed before the limit, counted the way Hero's gradebook counts them (amber when 2 or fewer are left, red when none are). Before the exam, **Next grade** shows the exam score needed for the grade above the one the admission rating is at. In the Fall 2026 semester, Hero's subjects are matched to our courses (by code first, then by name), under **Your courses**; other subjects, such as languages, come after. Other semesters keep Hero's names, as their courses differ.
 - **Tap a course** to open its page:
   - **Grade**: admission rating + exam = final grade, as Hero counts it (60% admission rating, 40% exam), then Hero's other columns that have a mark: the average of the lesson marks, self-study, the midterm and the rating of each period.
@@ -57,7 +60,7 @@ The **Hero** tab shows a student's grades and attendance from Hero (`newuzbekist
   - **Marks**: every lesson with a mark, newest first.
 
   Lesson times are in Tashkent time.
-- The app reads Hero again when the tab opens and a semester's grades are more than 10 minutes old, or when you tap **Refresh**. The list of semesters is read again every 6 hours. When Hero's login expires, the app asks to connect again.
+- The app reads Hero again when the tab opens and a semester's grades are more than 10 minutes old, or when you tap **Refresh**. The lists of semesters and subjects (with the credits) are read again every 6 hours. For the GPA, the other semesters are read in the background, one at a time, the latest first, and again after 3 days; one that can't be read is tried again next time. When Hero's login expires, the app asks to connect again.
 - **Disconnect** removes the login and everything read from Hero from the phone.
 - **Copy data layout** copies the shape of Hero's answers with every value hidden (no grades, names or IDs), to help improve the tab.
 

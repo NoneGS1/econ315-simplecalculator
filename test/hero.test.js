@@ -5,8 +5,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  HERO_API, HeroError, admissionOf, columnsOf, currentSemester, dataLayout, examNeeded, finalFrom, heroGradebook,
-  heroLogin, heroSemesters, readGradebook, semesterList, termOf,
+  HERO_API, HeroError, admissionOf, columnsOf, creditLookup, currentSemester, dataLayout, examNeeded, finalFrom, gpaMark,
+  gpaOf, gradePoints, heroCredits, heroGradebook, heroLogin, heroSemesters, nameKey, readCredits, readGradebook,
+  semesterList, termOf,
 } from "../public/hero.js";
 import { GRADES } from "../public/courses.js";
 
@@ -265,6 +266,118 @@ test("admissionOf uses Hero's admission rating, else the ratings so far", () => 
   assert.equal(admissionOf(grades(null, 80), { selfStudy: false, midterm: true, rating: false }), null);
   assert.equal(admissionOf(grades(null, null)), null);
   assert.equal(admissionOf(grades(null)), null);
+});
+
+// /subject/my-list: each semester's subjects with their credits; electives come
+// as a list of choices.
+const planned = (id, name, credits, extra = {}) => ({
+  id, name, code: "", credit_count: credits, ects: credits, semester_id: 1, semesters_id: 1, mandatory: 1, ...extra,
+});
+const MY_LIST = {
+  semesters: {
+    71: {
+      id: 71, name: "1", semester_name: "FALL 2024", count_credit: 22, semester_number: 1, subjects: [
+        { id: 1, component: 1, subject_list_id: null, subject_id: 3101, subject: planned(3101, "Introduction to Programming", 8), list: [] },
+        { id: 2, component: 1, subject_list_id: null, subject_id: 3102, subject: planned(3102, "Calculus 1", 6, { ects: 0 }), list: [] },
+        {
+          id: 3, component: 2, subject_list_id: 55, subject_id: 0, subject: [],
+          list: { used: 1, limit: 1, name: "Electives", subjectList: [planned(3103, "Academic English", 4), planned(3104, "Philosophy", 4)] },
+        },
+        { id: 4, component: 1, subject_list_id: null, subject_id: 3105, subject: planned(3105, "Physical Education", 0), list: [] },
+      ],
+    },
+    75: {
+      id: 75, name: "5", semester_name: "FALL 2026", count_credit: 12, semester_number: 5, subjects: [
+        { id: 5, component: 1, subject_list_id: null, subject_id: 3201, subject: planned(3201, "Game Theory for Economics", 6, { credit_count: 4 }), list: [] },
+      ],
+    },
+  },
+  currentSubject: [planned(3202, "Principles of Management", 6)],
+};
+
+test("readCredits reads every subject's credits from Hero's subject list", () => {
+  const credits = readCredits(MY_LIST);
+  // ECTS first, else credit_count; subjects without credits are left out.
+  assert.deepEqual(credits.ids, { 3101: 8, 3102: 6, 3103: 4, 3104: 4, 3201: 6, 3202: 6 });
+  assert.deepEqual(Object.keys(credits.names).sort(), [
+    "academic english", "calculus 1", "game theory for economics", "introduction to programming", "philosophy", "principles of management",
+  ]);
+  assert.equal(nameKey("  Research   &amp; Writing "), "research & writing");
+  // Semesters as a list work too; anything else isn't Hero's subject list.
+  assert.deepEqual(readCredits({ semesters: Object.values(MY_LIST.semesters) }).ids[3103], 4);
+  assert.deepEqual(readCredits({ semesters: {}, currentSubject: [] }), { ids: {}, names: {} });
+  assert.throws(() => readCredits([]), (e) => e.kind === "format");
+});
+
+test("creditLookup finds a subject's credits by ID, else by name", () => {
+  const creditsOf = creditLookup(readCredits(MY_LIST));
+  assert.equal(creditsOf({ id: 3101, name: "Something else" }), 8);
+  assert.equal(creditsOf({ id: 9999, name: "Calculus  1" }), 6);
+  assert.equal(creditsOf({ id: null, name: "Philosophy" }), 4);
+  assert.equal(creditsOf({ id: 9999, name: "Physical Education" }), null);
+  assert.equal(creditLookup(null)({ id: 3101, name: "Calculus 1" }), null);
+});
+
+test("readGradebook gives each subject Hero's subject ID", () => {
+  const book = {
+    resultSubjects: {
+      61: subject("With an admission row", admit(0, 0, 8, 8, { subject_id: 3101 })),
+      62: subject("Only marks", admit(0, 0, 8, 8, { subject_id: null }), { final_grade: { mark: 70, subject_id: 3102, positive_status: true } }),
+      63: subject("Nothing but the key", admit(0, 0, 8, 8, { subject_id: 0 }), { final_grade: { mark: 0, subject_id: 0, positive_status: false }, rd: { ...noMark(), subject_id: 0 } }),
+    },
+    calendar_ratings: [], load_controls: [], settings: {},
+  };
+  assert.deepEqual(readGradebook(book, { ours: false }).map((s) => [s.name, s.id]), [
+    ["Nothing but the key", 63], ["Only marks", 3102], ["With an admission row", 3101],
+  ]);
+});
+
+// A course's grades, the way readGradebook gives them.
+const grades = (g = {}) => ({
+  periods: [], admission: null, admitted: null, exam: null, retake: null, final: null, passed: null, ...g,
+});
+
+test("gpaMark: the final grade, or an estimate until it's in", () => {
+  assert.equal(gpaMark(grades({ final: 74, admission: 70 })), 74);
+  assert.equal(gpaMark(grades({ admission: 70 })), null);
+  assert.equal(gpaMark(grades({ admission: 70 }), true), 70); // the exam taken to go as well
+  assert.equal(gpaMark(grades({ admission: 70, exam: 80 }), true), finalFrom(70, 80));
+  assert.equal(gpaMark(grades({ admission: 70, exam: 40, retake: 80 }), true), finalFrom(70, 80));
+  const period = (average, rating) => ({ average, selfStudy: null, midterm: null, rating });
+  assert.equal(gpaMark(grades({ periods: [period(60, 80), period(50, 70)] }), true), 75); // ratings so far
+  assert.equal(gpaMark(grades({ periods: [period(60, null), period(55, null)] }), true), 55); // the latest average
+  assert.equal(gpaMark(grades(), true), null);
+});
+
+test("gpaOf: credit-weighted, on the university's 4.5 scale", () => {
+  assert.deepEqual(GRADES.map((g) => gradePoints(g.min)), [4.5, 4, 3.5, 3, 2.75, 2.5, 2, 0]);
+  const course = (id, g) => ({ id, name: `Course ${id}`, grades: grades(g) });
+  const credits = { 1: 8, 2: 6, 3: 4 };
+  const creditsOf = (s) => credits[s.id] ?? null;
+  const done = [course(1, { final: 90 }), course(2, { final: 66.8 }), course(3, { final: 30 })]; // A, B, F
+  assert.deepEqual(gpaOf(done, creditsOf), { gpa: (4 * 8 + 3 * 6 + 0 * 4) / 18, credits: 18, courses: 3, estimated: 0, skipped: 0, weighted: true });
+  // Courses without a final grade don't count, unless it's an estimate.
+  const open = [course(1, { final: 93 }), course(2, { admission: 76 }), course(4, { final: 70 })];
+  assert.deepEqual(gpaOf(open, creditsOf), { gpa: 4.5, credits: 8, courses: 1, estimated: 0, skipped: 1, weighted: true });
+  assert.deepEqual(gpaOf(open, creditsOf, { estimate: true }),
+    { gpa: (4.5 * 8 + 3.5 * 6) / 14, credits: 14, courses: 2, estimated: 1, skipped: 1, weighted: true });
+  // Without credits from Hero every course counts the same.
+  assert.deepEqual(gpaOf(done), { gpa: (4 + 3 + 0) / 3, credits: null, courses: 3, estimated: 0, skipped: 0, weighted: false });
+  assert.equal(gpaOf([course(2, { admission: 76 })], creditsOf), null);
+  assert.equal(gpaOf([]), null);
+});
+
+test("heroCredits asks Hero for the subject list with the token", async () => {
+  const { fetchFn, calls } = fakeHero({ "/subject/my-list": [200, MY_LIST] });
+  const { credits, raw } = await heroCredits("tok-123", { fetchFn });
+  assert.equal(credits.ids[3101], 8);
+  assert.deepEqual(raw, MY_LIST);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].headers.Authorization, "Bearer tok-123");
+  const odd = fakeHero({ "/subject/my-list": [200, ["nothing"]] });
+  await assert.rejects(heroCredits("tok", { fetchFn: odd.fetchFn }), (e) => e.kind === "format" && e.raw.subjects[0] === "nothing");
+  const expired = fakeHero({ "/subject/my-list": [401, { message: "Unauthorized" }] });
+  await assert.rejects(heroCredits("old", { fetchFn: expired.fetchFn }), (e) => e.kind === "expired");
 });
 
 test("columnsOf reads which columns the semester uses", () => {
