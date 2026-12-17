@@ -6,6 +6,11 @@ Newest first. Each entry links to its pull request.
 ## 2026-12-17
 
 ### Added
+- **Hero tab, in testing** ([#18](https://github.com/NoneGS1/econ315-simplecalculator/pull/18)): Hero now has its own tab, with your grades as well as your attendance.
+  - It opens on the semester going on now, and a menu at the top switches to any other semester. Before, it always showed the first semester in Hero's list.
+  - Each course shows its grade so far (the final grade with its letter, or the latest rating or average) and its absences.
+  - Tap a course to see all of Hero's grade columns: average, midterm, rating, admission rating, exam and final grade. Below them is every marked lesson and every class you were late for or missed.
+  - Like before, only group admins and a few testers see it.
 - **Attendance from Hero, in testing** ([#17](https://github.com/NoneGS1/econ315-simplecalculator/pull/17)): the Grades tab can connect to Hero, the university's platform, and show the absences you've used and have left in each course. The badge turns amber when 2 or fewer are left, and red when none are.
   - The app logs in to Hero from your phone. Your password isn't saved, and Hero's login stays only on your phone. Nothing from Hero goes through the bot's server.
   - **Disconnect** removes the login from your phone.

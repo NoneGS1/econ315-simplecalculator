@@ -11,6 +11,9 @@ const syllabus = (msg) => `https://t.me/c/3803621408/5/${msg}`;
 // A part is one graded item. `count` makes it a group of equal items
 // (e.g. 6 quizzes); `best` keeps only the best N of them. `keywords` are the
 // words that mark a topic name or a deadline title as being about the course.
+// The term these courses are for.
+export const TERM = "Fall 2026";
+
 export const COURSES = [
   {
     id: "gt", name: "Game Theory for Economics", short: "Game Theory", code: "ECON315", credits: 6,

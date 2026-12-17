@@ -4,8 +4,8 @@
 // in the sheets linked in their class groups.
 
 import { fmt } from "/calc.js";
-import { COURSES, GRADES, courseFor, courseTotal, finalNeeded, gpa, letterFor } from "/courses.js";
-import { HeroError, dataLayout, heroAttendance, heroLogin } from "/hero.js";
+import { COURSES, GRADES, TERM, courseFor, courseTotal, finalNeeded, gpa, letterFor } from "/courses.js";
+import { ATTENDANCE, HeroError, currentSemester, dataLayout, heroGradebook, heroLogin, heroSemesters, termOf } from "/hero.js";
 
 // ---- Telegram ---------------------------------------------------------------
 const tg = window.Telegram?.WebApp;
@@ -132,6 +132,7 @@ const ICONS = {
   refresh: '<path d="M20.5 12a8.5 8.5 0 1 1-2.5-6"/><path d="M20.5 3.5V8H16"/>',
   chevron: '<path d="m9 6 6 6-6 6"/>',
   back: '<path d="m15 5-7 7 7 7"/>',
+  gradebook: '<rect x="4.5" y="3.5" width="15" height="18" rx="2.5"/><path d="M9 3.5V2.5h6v1"/><path d="m8.5 12.5 2.3 2.3 4.7-4.7"/>',
 };
 const icon = (name, cls = "") =>
   `<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
@@ -210,6 +211,7 @@ function refreshData({ recheck = false } = {}) {
     if (recheck) (r.error || r.recheck?.failed ? haptic.warn : haptic.done)();
     loadData().then((d) => {
       soonCount = dueSoon(d).length;
+      setHeroAllowed(d);
       render({ animate: false });
     });
   });
@@ -261,13 +263,17 @@ function groupDeadlines(list, tz, now = Date.now()) {
   return groups.filter(([, items]) => items.length);
 }
 
-// ---- Hero beta: attendance from the university's Hero ---------------------------
-// Shown only to group admins and testers for now. The app talks to Hero
-// straight from this phone (see /hero.js): the password is never saved, and
-// Hero's login token and the last attendance read stay on this phone only.
+// ---- Hero tab (testing): grades and attendance from the university's Hero ------------
+// Shown only to group admins and testers for now: the server says who. The app
+// talks to Hero straight from this phone (see /hero.js). The password is never
+// saved; Hero's login token and the grades last read stay on this phone only.
 const HERO_KEY = "hero-v1"; // { token, email }
-const HERO_DATA_KEY = "hero-attendance-v1"; // { semester, subjects, at }
-const HERO_FRESH = 10 * 60e3; // read Hero again when the last read is older than this
+const HERO_CACHE_KEY = "hero-cache-v2"; // { semesters, listAt, books: { [semester id]: { subjects, columns, at } } }
+const HERO_TAB_KEY = "hero-tab-v1"; // true while the server lets this user see the tab
+const HERO_FRESH = 10 * 60e3; // a semester's grades are read again after this long
+const HERO_LIST_FRESH = 6 * 3600e3; // the list of semesters rarely changes
+const HERO_BOOKS = 6; // semesters kept on the phone
+const HERO_TZ = "Asia/Tashkent"; // lesson times are shown in the university's time
 
 const readJson = (key) => {
   try {
@@ -282,47 +288,177 @@ const writeJson = (key, value) => {
     else localStorage.setItem(key, JSON.stringify(value));
   } catch {}
 };
+writeJson("hero-attendance-v1", null); // left by the first version
 
-let heroAllowed = false;
+const heroCache = (c) => ({
+  semesters: Array.isArray(c?.semesters) ? c.semesters : [],
+  listAt: Number(c?.listAt) || 0,
+  books: c?.books && typeof c.books === "object" && !Array.isArray(c.books) ? c.books : {},
+});
+
+let heroAllowed = readJson(HERO_TAB_KEY) === true;
+const savedHeroLogin = readJson(HERO_KEY);
 const hero = {
-  login: readJson(HERO_KEY)?.token ? readJson(HERO_KEY) : null,
-  data: readJson(HERO_DATA_KEY),
-  email: readJson(HERO_KEY)?.email ?? "", // to fill in the form again after a logout
-  busy: false, // reading attendance
+  login: savedHeroLogin?.token ? savedHeroLogin : null,
+  email: savedHeroLogin?.email ?? "", // to fill in the form again after a logout
+  cache: heroCache(readJson(HERO_CACHE_KEY)),
+  pick: null, // the semester chosen on this visit (null: the current one)
+  loading: new Set(), // "list" and the ids of semesters being read
   error: null, // { message, kind }
   form: false, // the Connect form is open
+  connecting: false, // logging in
+  open: new Set(), // subjects opened, as "<semester id>:<name>"
   raw: null, // Hero's last answers, kept in memory for "Copy data layout"
   layout: null, // the layout text, when the clipboard isn't available
   copied: false,
 };
 
+function saveHeroCache() {
+  const books = Object.entries(hero.cache.books).sort(([, a], [, b]) => b.at - a.at).slice(0, HERO_BOOKS);
+  hero.cache.books = Object.fromEntries(books);
+  writeJson(HERO_CACHE_KEY, hero.cache);
+}
+
+const heroSemester = () =>
+  hero.cache.semesters.find((s) => s.id === hero.pick) ?? currentSemester(hero.cache.semesters);
+
+// Our courses are matched only in the term they're for: other terms have
+// other courses with similar names ("Programming 1").
+function isOurTerm(sem) {
+  const term = termOf(sem.name);
+  return term ? term === termOf(TERM) : sem.id === currentSemester(hero.cache.semesters)?.id;
+}
+
+// The server says whether this user may see the tab (group admins and testers).
+// The tab shows at once next time; a link to it (?page=hero) waits for the answer.
+let heroWanted = false;
+function setHeroAllowed(r) {
+  const wanted = heroWanted;
+  heroWanted = false;
+  if (typeof r?.hero !== "boolean" || r.hero === heroAllowed) return;
+  heroAllowed = r.hero;
+  writeJson(HERO_TAB_KEY, heroAllowed || null);
+  if (!heroAllowed && nav.tab === "hero") go({ tab: "grades", course: null });
+  else if (heroAllowed && wanted && nav.tab === "grades" && !nav.course) go({ tab: "hero", course: null });
+  else renderTabbar();
+}
+
 function paintHero() {
   const box = $("#hero");
-  if (box) box.innerHTML = heroAllowed ? heroSection() : "";
+  if (box) box.innerHTML = heroPage();
 }
 
 const pluralize = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const gradeLetter = (mark) => (typeof mark === "number" && mark >= 0 && mark <= 100 ? letterFor(mark) : null);
+const markPill = (mark) => {
+  const l = gradeLetter(mark);
+  return `<span class="pill ${l ? `g-${family(l.letter)}` : "empty"}"><b>${fmt(mark)}</b></span>`;
+};
 
-function attendanceRow(s) {
-  const c = s.course ? courseById(s.course) : null;
-  const used = s.used === null ? "No absence count from Hero"
-    : s.used === 0 ? "No absences"
-      : pluralize(s.used, "absence") + (s.unexcused ? ` · ${s.unexcused} unexcused` : "");
+// How many absences are left: green, amber at 2 or fewer, red at none.
+function leftBadge(s) {
   const [label, level] = s.left === null ? ["–", "none"]
     : s.left < 0 ? [`${-s.left} over`, "bad"]
       : s.left === 0 ? ["None left", "bad"]
         : [`${s.left} left`, s.left <= 2 ? "warn" : "ok"];
+  return `<span class="left ${level}">${esc(label)}</span>`;
+}
+
+// The grade that says most about a course so far: the final grade, else the
+// exam, the admission rating, or the latest rating or average.
+function headline(g, columns) {
+  if (g.final !== null) return { text: `Final grade ${fmt(g.final)}`, letter: gradeLetter(g.final) };
+  if (g.exam !== null) return { text: `Exam ${fmt(g.exam)}` };
+  if (g.admission !== null) return { text: `Admission rating ${fmt(g.admission)}` };
+  for (const p of [...g.periods].reverse()) {
+    if (p.rating !== null && (!columns || columns.rating)) return { text: `Rating ${fmt(p.rating)}` };
+    if (p.average !== null) return { text: `Average ${fmt(p.average)}` };
+  }
+  return { text: "No grades yet" };
+}
+
+function markCell(label, value, { letter = false } = {}) {
+  const l = letter ? gradeLetter(value) : null;
+  const text = value === null ? "–" : typeof value === "number" ? fmt(value) : value;
+  return `<div class="hm${l ? ` g-${family(l.letter)}` : ""}"><small>${esc(label)}</small><b>${esc(text)}${l ? ` <i>${l.letter}</i>` : ""}</b></div>`;
+}
+
+// Hero's grade columns for one course. Self-study, midterms and ratings show
+// when the semester uses them (or, if that's unknown, when they have marks).
+function marksGrid(g, columns) {
+  const shown = (key, value) => (columns ? columns[key] : value !== null);
+  const cells = [];
+  g.periods.forEach((p, i) => {
+    const n = g.periods.length > 1 ? ` ${i + 1}` : "";
+    cells.push(markCell(`Average${n}`, p.average));
+    if (shown("selfStudy", p.selfStudy)) cells.push(markCell(`Self-study${n}`, p.selfStudy));
+    if (shown("midterm", p.midterm)) cells.push(markCell(`Midterm${n}`, p.midterm));
+    if (shown("rating", p.rating)) cells.push(markCell(`Rating${n}`, p.rating));
+  });
+  cells.push(markCell("Admission rating", g.admission));
+  if (g.admitted !== null) cells.push(markCell("Exam admission", g.admitted ? "Yes" : "No"));
+  cells.push(markCell("Exam", g.exam));
+  if (g.retake !== null) cells.push(markCell("Retake", g.retake));
+  cells.push(markCell("Final grade", g.final, { letter: true }));
+  return `<div class="hero-marks">${cells.join("")}</div>`;
+}
+
+const LESSON_STATUS = {
+  [ATTENDANCE.late]: ["Late", "warn"],
+  [ATTENDANCE.absent]: ["Absent", "bad"],
+  [ATTENDANCE.excused]: ["Excused", "none"],
+};
+
+// A lesson with a mark, or one the student was late for or missed.
+function lessonRow(l) {
+  const at = l.at ? l.at * 1000 : null;
+  const [status, level] = LESSON_STATUS[l.status] ?? ["", ""];
+  const when = at ? `${fmtIn(HERO_TZ, { weekday: "short" }).format(at)}, ${fmtIn(HERO_TZ, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(at)}` : "";
+  const sub = [
+    l.control && l.name ? l.name : null,
+    when,
+    l.selfStudy !== null ? `Self-study ${fmt(l.selfStudy)}` : null,
+    l.homework !== null ? `Homework ${fmt(l.homework)}` : null,
+    l.mark !== null && status ? status : null,
+  ].filter(Boolean).join(" · ");
+  const right = l.mark !== null ? markPill(l.mark) : status ? `<span class="left ${level}">${status}</span>` : "";
   return `<div class="row static">
-      <div class="tile emoji">${c ? c.emoji : "📘"}</div>
-      <div class="body"><div class="t">${esc(c ? c.short : s.name)}</div><div class="s">${esc(used)}</div></div>
-      <span class="left ${level}">${esc(label)}</span></div>`;
+      <div class="due"><b>${at ? fmtIn(HERO_TZ, { day: "numeric" }).format(at) : "–"}</b><small>${at ? fmtIn(HERO_TZ, { month: "short" }).format(at) : ""}</small></div>
+      <div class="body"><div class="t">${esc(l.control ?? l.name ?? "Class")}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ""}</div>
+      ${right}</div>`;
+}
+
+const LESSONS_SHOWN = 8;
+function lessonList(lessons) {
+  if (!lessons.length) return '<p class="hero-none">No marks or missed classes in Hero yet.</p>';
+  const rows = lessons.map(lessonRow);
+  const more = rows.length - LESSONS_SHOWN;
+  return `<div class="lessons">${rows.slice(0, LESSONS_SHOWN).join("")}${more > 0
+    ? `<details class="more"><summary>Show ${more} more</summary>${rows.slice(LESSONS_SHOWN).join("")}</details>`
+    : ""}</div>`;
+}
+
+// One course: its grade and absences; tap to see every mark and missed class.
+function subjectFold(s, sem, columns) {
+  const key = `${sem.id}:${s.name}`;
+  const c = s.course ? courseById(s.course) : null;
+  const head = headline(s.grades, columns);
+  const lead = head.letter ? badge(head.letter.letter, "sm") : `<div class="tile emoji">${c ? c.emoji : "📘"}</div>`;
+  const absences = s.used === null ? "" : s.used === 0 ? "No absences"
+    : pluralize(s.used, "absence") + (s.unexcused ? ` · ${s.unexcused} unexcused` : "");
+  return `<details class="card list icons fold hfold" data-hfold="${esc(key)}"${hero.open.has(key) ? " open" : ""}>
+      <summary class="row">${lead}
+        <div class="body"><div class="t">${esc(c ? c.short : s.name)}</div><div class="s">${esc(head.text)}</div>${absences ? `<div class="s">${esc(absences)}</div>` : ""}</div>
+        ${leftBadge(s)}${chevron}</summary>
+      <div class="fold-body">${marksGrid(s.grades, columns)}${lessonList(s.lessons)}</div>
+    </details>`;
 }
 
 function heroForm() {
   const error = hero.error && ["expired", "login", "captcha", "phone"].includes(hero.error.kind) ? hero.error.message : null;
   return `<section class="card me-form">
       <div class="me-top"><div class="tile hero">${icon("cap")}</div>
-        <div><b>Connect Hero</b><p>Log in with your Hero email and password to see your absences here.</p></div></div>
+        <div><b>Connect Hero</b><p>Log in with your Hero email and password to see your grades and absences here.</p></div></div>
       <form class="hero-fields" data-form="hero" novalidate>
         <input class="num" name="email" type="email" inputmode="email" autocomplete="username" autocapitalize="off"
           spellcheck="false" placeholder="Hero email" value="${esc(hero.email)}" aria-label="Hero email">
@@ -336,55 +472,91 @@ function heroForm() {
     </section>`;
 }
 
-function heroSection() {
-  const head = '<h2 class="section-head">Attendance<span class="aside">Hero · testing</span></h2>';
-  const note = '<p class="note">Testing: only admins see this for now.</p>';
+function heroPage() {
+  const head = `<header class="page-head"><h1 class="title">Hero</h1>
+      <p class="subtitle">Your grades and attendance from Hero</p></header>`;
+  const note = '<p class="note">Testing: only admins see this tab for now.</p>';
   if (!hero.login) {
     if (hero.form) return head + heroForm() + note;
     return `${head}<section class="card list icons"><button class="row" data-action="hero-open">
         <div class="tile hero">${icon("cap")}</div>
-        <div class="body"><div class="t">Connect Hero</div><div class="s">See how many absences you have left in each course</div></div>
+        <div class="body"><div class="t">Connect Hero</div><div class="s">See your grades and how many absences you have left</div></div>
         ${chevron}</button></section>${note}`;
   }
-  let body;
-  if (hero.data?.subjects?.length) {
-    body = `<section class="card list icons">${hero.data.subjects.map(attendanceRow).join("")}</section>`;
-  } else if (hero.data) {
-    body = `<p class="note flat">Hero has no courses in your ${esc(hero.data.semester ?? "current semester")} gradebook yet.</p>`;
-  } else if (hero.busy) {
-    body = skeleton;
-  } else {
-    body = "";
-  }
-  const status = hero.busy ? "Reading Hero…"
+  const sem = heroSemester();
+  const now = currentSemester(hero.cache.semesters);
+  const book = sem ? hero.cache.books[sem.id] : null;
+  const busy = hero.loading.has("list") || (!!sem && hero.loading.has(sem.id));
+  const picker = sem ? `<div class="sem-row"><select class="sem-pick" data-hero-semester aria-label="Semester">${hero.cache.semesters
+    .map((s) => `<option value="${esc(s.id)}"${s.id === sem.id ? " selected" : ""}>${esc(s.name)}${s.id === now?.id ? " · now" : ""}</option>`)
+    .join("")}</select></div>` : "";
+  let body = "";
+  if (book?.subjects?.length) body = `<div class="folds">${book.subjects.map((s) => subjectFold(s, sem, book.columns)).join("")}</div>`;
+  else if (book) body = `<p class="note flat">Hero has no courses in your ${esc(sem.name)} gradebook.</p>`;
+  else if (busy) body = skeleton;
+  else if (hero.cache.listAt && !hero.cache.semesters.length) body = '<p class="note flat">Hero has no semesters in your gradebook yet.</p>';
+  const status = busy ? "Reading Hero…"
     : hero.error ? `⚠️ ${esc(hero.error.message)}`
-      : hero.data ? `${esc(hero.data.semester ? `${hero.data.semester} · ` : "")}from Hero ${ago(hero.data.at)}` : "";
+      : book ? `From Hero ${ago(book.at)}` : "";
   const layout = hero.layout === null ? ""
     : `<textarea class="layout" readonly aria-label="Data layout">${esc(hero.layout)}</textarea>
       <p class="note">Copy this and send it to whoever works on the bot. It has the layout of Hero's data, without your grades or name.</p>`;
-  return `${head}${body}
+  return `${head}${picker}${body}
     <div class="sync"><span>${status}</span>
-      <button class="btn ghost${hero.busy ? " spin" : ""}" data-action="hero-refresh"${hero.busy ? " disabled" : ""}>${icon("refresh")}Refresh</button></div>
+      <button class="btn ghost${busy ? " spin" : ""}" data-action="hero-refresh"${busy ? " disabled" : ""}>${icon("refresh")}Refresh</button></div>
     <div class="hero-links">
-      <button class="link-btn" data-action="hero-layout"${hero.busy ? " disabled" : ""}>${hero.copied ? "Layout copied ✓" : "Copy data layout"}</button>
+      <button class="link-btn" data-action="hero-layout"${busy ? " disabled" : ""}>${hero.copied ? "Layout copied ✓" : "Copy data layout"}</button>
       <button class="link-btn danger" data-action="hero-disconnect">Disconnect</button>
     </div>${layout}${note}`;
 }
 
-// Reads attendance from Hero, unless the last read is recent (or `force`).
-async function loadHero({ force = false } = {}) {
-  if (!hero.login || hero.busy) return;
-  if (!force && hero.data && Date.now() - hero.data.at < HERO_FRESH) return;
-  hero.busy = true;
-  hero.error = null;
+function renderHero() {
+  view.innerHTML = '<div id="hero"></div>';
   paintHero();
+  loadHero();
+}
+
+// Reads the list of semesters (if it's old) and the chosen semester's
+// gradebook (if it's old, or with `force`). Several semesters can load at once.
+async function loadHero({ force = false } = {}) {
+  if (!hero.login) return;
+  const token = hero.login.token;
+  const old = (at, fresh) => !at || Date.now() - at >= fresh;
   try {
-    const att = await heroAttendance(hero.login.token);
-    hero.raw = att.raw;
-    hero.data = { semester: att.semester, subjects: att.subjects, at: att.at };
-    writeJson(HERO_DATA_KEY, hero.data);
+    if (!hero.cache.semesters.length || old(hero.cache.listAt, HERO_LIST_FRESH)) {
+      if (hero.loading.has("list")) return;
+      hero.loading.add("list");
+      hero.error = null;
+      paintHero();
+      try {
+        const got = await heroSemesters(token);
+        if (hero.login?.token !== token) return; // disconnected meanwhile
+        hero.raw = { ...hero.raw, semesters: got.raw };
+        hero.cache.semesters = got.semesters;
+        hero.cache.listAt = Date.now();
+        saveHeroCache();
+      } finally {
+        hero.loading.delete("list");
+      }
+    }
+    const sem = heroSemester();
+    if (!sem || hero.loading.has(sem.id)) return;
+    if (!force && !old(hero.cache.books[sem.id]?.at, HERO_FRESH)) return;
+    hero.loading.add(sem.id);
+    hero.error = null;
+    paintHero();
+    try {
+      const got = await heroGradebook(token, sem, { ours: isOurTerm(sem) });
+      if (hero.login?.token !== token) return;
+      hero.raw = { ...hero.raw, ...got.raw };
+      hero.cache.books[sem.id] = { subjects: got.subjects, columns: got.columns, at: Date.now() };
+      saveHeroCache();
+    } finally {
+      hero.loading.delete(sem.id);
+    }
   } catch (e) {
-    if (e.raw) hero.raw = e.raw;
+    if (hero.login?.token !== token) return;
+    if (e.raw) hero.raw = { ...hero.raw, ...e.raw };
     if (!(e instanceof HeroError)) console.error(e);
     hero.error = { message: e instanceof HeroError ? e.message : "Something went wrong while reading Hero.", kind: e.kind ?? "error" };
     if (e.kind === "expired") {
@@ -392,20 +564,22 @@ async function loadHero({ force = false } = {}) {
       hero.form = true;
     }
   } finally {
-    hero.busy = false;
     paintHero();
   }
 }
 
-// Removes Hero's login and data from this phone (the email stays, to fill in the form).
+// Removes Hero's login and everything read from Hero from this phone (the
+// email stays, to fill in the form).
 function forgetHero() {
   hero.login = null;
-  hero.data = null;
+  hero.cache = heroCache(null);
+  hero.pick = null;
+  hero.open.clear();
   hero.raw = null;
   hero.layout = null;
   hero.copied = false;
   writeJson(HERO_KEY, hero.email ? { email: hero.email } : null);
-  writeJson(HERO_DATA_KEY, null);
+  writeJson(HERO_CACHE_KEY, null);
 }
 
 async function copyHeroLayout() {
@@ -451,11 +625,31 @@ document.addEventListener("click", (e) => {
   }
 });
 
+document.addEventListener("change", (e) => {
+  const select = e.target.closest("[data-hero-semester]");
+  if (!select) return;
+  haptic.select();
+  hero.pick = select.value;
+  hero.error = null;
+  paintHero();
+  loadHero();
+});
+
+// Remember which courses are open while the page is redrawn.
+document.addEventListener("toggle", (e) => {
+  const key = e.target.dataset?.hfold;
+  if (!key || !e.target.matches("details.hfold")) return;
+  if (hero.open.has(key) === e.target.open) return;
+  if (e.target.open) hero.open.add(key);
+  else hero.open.delete(key);
+  haptic.select();
+}, true);
+
 document.addEventListener("submit", async (e) => {
   const form = e.target.closest("[data-form=hero]");
   if (!form) return;
   e.preventDefault();
-  if (hero.busy) return;
+  if (hero.connecting) return;
   const email = form.elements.email.value.trim();
   const pass = form.elements.pass.value;
   const note = $("#hero-note");
@@ -475,7 +669,7 @@ document.addEventListener("submit", async (e) => {
     haptic.warn();
     return say("Type your Hero password.", true);
   }
-  hero.busy = true;
+  hero.connecting = true;
   button.disabled = true;
   say("Connecting to Hero…");
   try {
@@ -483,13 +677,15 @@ document.addEventListener("submit", async (e) => {
     hero.email = email;
     hero.login = { token, email }; // never the password
     writeJson(HERO_KEY, hero.login);
+    hero.cache = heroCache(null);
+    saveHeroCache();
+    hero.connecting = false;
     hero.form = false;
     hero.error = null;
-    hero.busy = false;
     haptic.done();
     loadHero({ force: true });
   } catch (err) {
-    hero.busy = false;
+    hero.connecting = false;
     button.disabled = false;
     haptic.warn();
     say(err instanceof HeroError ? err.message : "Couldn't connect to Hero.", true);
@@ -607,6 +803,9 @@ const TABS = [
   ["deadlines", "Deadlines", "calendar"],
   ["materials", "Materials", "book"],
 ];
+// The Hero tab shows only for those the server allows (see setHeroAllowed).
+const HERO_TAB = ["hero", "Hero", "gradebook"];
+const tabs = () => (heroAllowed ? [...TABS, HERO_TAB] : TABS);
 const nav = { tab: "grades", course: null };
 const scrollMemory = {};
 let soonCount = 0;
@@ -625,11 +824,16 @@ function go(next) {
 
 function render({ animate = true } = {}) {
   renderId++;
+  if (nav.tab === "hero" && !heroAllowed) {
+    nav.tab = "grades";
+    heroWanted = true;
+  }
   const course = COURSES.find((c) => c.id === nav.course);
   view.className = `view ${course ? "detail" : nav.tab}`;
   if (course) renderCourse(course);
   else if (nav.tab === "deadlines") renderDeadlines();
   else if (nav.tab === "materials") renderMaterials();
+  else if (nav.tab === "hero") renderHero();
   else renderGrades();
   if (animate) {
     void view.offsetWidth; // restart the entrance animation
@@ -641,7 +845,7 @@ function render({ animate = true } = {}) {
 
 function renderTabbar() {
   tabbar.hidden = !!nav.course;
-  tabbar.innerHTML = TABS.map(([id, label, ic]) => `
+  tabbar.innerHTML = tabs().map(([id, label, ic]) => `
     <button class="tab" data-tab="${id}"${nav.tab === id ? ' aria-current="page"' : ""}>
       ${icon(ic)}<span>${label}</span>
       ${id === "deadlines" && soonCount ? `<i class="dot" title="Due within 3 days">${soonCount}</i>` : ""}
@@ -750,23 +954,15 @@ function renderGrades() {
   view.innerHTML = `
     <header class="page-head">
       <h1 class="title">${name ? `Hi, ${esc(name)} 👋` : "Grades"}</h1>
-      <p class="subtitle">Economics &amp; Data Science ’28 · Fall 2026</p>
+      <p class="subtitle">Economics &amp; Data Science ’28 · ${TERM}</p>
     </header>
     ${summary}
     <h2 class="section-head">Courses${g === null ? "" : '<span class="aside">Next grade</span>'}</h2>
     <section class="card list badges">${rows}</section>
     <p class="note">Not graded yet counts as ${state.ungraded ? "full marks" : "zero"}. You can change this in any course.</p>
     <div id="soon"></div>
-    <div id="hero"></div>
     <div id="home-screen">${homeScreenRow()}</div>
     <p class="foot">${icon("lock")} Your scores are saved only on this device.</p>`;
-
-  // The Hero beta: the server says who may see it (group admins and testers).
-  whenData((r) => {
-    heroAllowed = !!r.hero;
-    paintHero();
-    if (heroAllowed) loadHero();
-  });
 
   whenData((r) => {
     const soon = dueSoon(r).slice(0, 3);
@@ -1191,10 +1387,10 @@ function confirmThen(text, fn) {
 
 // ---- start ---------------------------------------------------------------------------
 // Links can open a page directly: t.me/<bot>?startapp=deadlines (or materials,
-// or a course id such as gt), or ?page=... on the app's own URL.
+// hero, or a course id such as gt), or ?page=... on the app's own URL.
 const params = new URLSearchParams(location.search);
 const start = String(tg?.initDataUnsafe?.start_param || params.get("tgWebAppStartParam") || params.get("page") || "").toLowerCase();
-if (start === "deadlines" || start === "materials") nav.tab = start;
+if (start === "deadlines" || start === "materials" || start === "hero") nav.tab = start;
 else if (COURSES.some((c) => c.id === start)) nav.course = start;
 
 if (inTg) {
@@ -1220,4 +1416,5 @@ if (device) restoreFromDevice();
 loadData().then((r) => {
   soonCount = dueSoon(r).length;
   if (soonCount) renderTabbar();
+  setHeroAllowed(r);
 });

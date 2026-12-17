@@ -1,18 +1,16 @@
 # econ315-simplecalculator
 
-A Telegram helper bot for the Economics & Data Science, Class of 2028 group chat. It started as a calculator for the ECON315 (Game Theory) 30% component and now also has a class app with grades, deadlines, each student's exam rooms and course materials, and, in testing, attendance from Hero. It runs on Cloudflare Workers.
+A Telegram helper bot for the Economics & Data Science, Class of 2028 group chat. It started as a calculator for the ECON315 (Game Theory) 30% component and now also has a class app with grades, deadlines, each student's exam rooms and course materials, and, in testing, grades and attendance from Hero. It runs on Cloudflare Workers.
 
 ## Class app
 
-`/app` (formerly `/calc`, which still works) opens a mini app (`public/app/`) covering all five Fall 2026 courses. It has three tabs at the bottom:
+`/app` (formerly `/calc`, which still works) opens a mini app (`public/app/`) covering all five Fall 2026 courses. It has three tabs at the bottom, and a fourth, **Hero**, for those testing it (see [Hero tab](#hero-tab-testing)):
 
 - **Grades**: the predicted grade in every course, the final exam score needed for the next grade, and a credit-weighted GPA. Deadlines and your exams in the next 3 days are shown too. Tap a course to open its page, which has:
   - score inputs and an expected final (a box and a slider);
   - the predicted grade on the university scale;
   - the final needed for every letter grade (tap one to try it);
   - the course's upcoming deadlines, your exam room and time for it, and its materials.
-
-  While it's being tested, group admins also see their attendance from Hero here (see [Hero attendance](#hero-attendance-testing)).
 - **Deadlines**: at the top, **Just for you**: your own rows from the sheets linked in your class groups (see [Exam rooms](#exam-rooms)), such as each exam's time and room. Below that, upcoming deadlines from the class groups, grouped into Today, Tomorrow, Next 7 days and Later. Each one is labelled with its course or topic. Tap one to open its topic in the group. The tab icon shows how many deadlines and exams are within 3 days.
 - **Materials**: each course's Drive folder, syllabus post and the professors' links, in a card per course. Tap a course to open or close it; the app remembers which ones you left open.
 
@@ -45,15 +43,17 @@ Without a tab in the link (`#gid=…`), every tab is read and tabs without IDs, 
 
 `/sheets` lists the linked sheets, `/sheet_delete <id>` unlinks one, and `/sheet` with the same link again updates it (for example, with a new name or first exam day).
 
-## Hero attendance (testing)
+## Hero tab (testing)
 
-The Grades tab can show how many absences a student has used, and has left, in each course. It reads them from Hero (`newuzbekistan.hero.study`), the university's learning platform. While this is tested, only admins of the class groups see it, plus anyone listed in the optional `HERO_TESTERS` secret (see [Setup](#setup)).
+The **Hero** tab shows a student's grades and attendance from Hero (`newuzbekistan.hero.study`), the university's learning platform, for any of their semesters. While this is tested, only admins of the class groups get the tab, plus anyone listed in the optional `HERO_TESTERS` secret (see [Setup](#setup)). Everyone else doesn't see it, and their app never contacts Hero.
 
 - **Connect Hero** asks for the Hero email and password once. The app logs in to Hero's API straight from the phone, the same way Hero's own website does. The password isn't saved anywhere. Only Hero's login token is kept, in the app's storage on that phone. Nothing from Hero passes through the bot's server.
-- Each course shows its absences, how many of them were unexcused, and how many are left before the limit, counted the way Hero's gradebook counts them. The badge turns amber when 2 or fewer are left, and red when none are. Hero's subjects are matched to our courses by code first; other subjects, such as languages, come after ours.
-- The app reads Hero again when the Grades tab opens and the last read is more than 10 minutes old, or when you tap **Refresh**. When Hero's login expires, the app asks to connect again.
-- **Disconnect** removes the login and the attendance from the phone.
-- **Copy data layout** copies the shape of Hero's answers with every value hidden (no grades, names or IDs). It helps build the next steps, such as grades from Hero.
+- **Semesters.** The tab opens on the semester going on now (between semesters, the one that just ended). The menu at the top switches to any other semester Hero has.
+- **Each course** shows its grade so far: the final grade with its letter on the university scale, or else the exam, the admission rating, or the latest rating or average. Below that are its absences, and a badge with how many more are allowed before the limit, counted the way Hero's gradebook counts them. The badge turns amber when 2 or fewer are left, and red when none are. In the Fall 2026 semester, Hero's subjects are matched to our courses (by code first, then by name); other subjects, such as languages, come after ours. Other semesters keep Hero's names, as their courses differ.
+- **Tap a course** to see Hero's grade columns: the average of the lesson marks, the midterm and rating per rating period (and self-study, where the semester uses it), the admission rating, exam admission, the exam, a retake if there is one, and the final grade. Below them is every lesson with a mark, and every class the student was late for or missed (marked absent or excused), newest first. Lesson times are in Tashkent time.
+- The app reads Hero again when the tab opens and a semester's grades are more than 10 minutes old, or when you tap **Refresh**. The list of semesters is read again every 6 hours. When Hero's login expires, the app asks to connect again.
+- **Disconnect** removes the login and everything read from Hero from the phone.
+- **Copy data layout** copies the shape of Hero's answers with every value hidden (no grades, names or IDs), to help improve the tab.
 
 The Hero code is in `public/hero.js`, with tests against a fake Hero in `test/hero.test.js`.
 
@@ -113,7 +113,7 @@ The list shows each deadline's topic. The bot learns a topic's name when `/deadl
    Repeat this step if the token changes. When a deploy changes the commands or the app's address, the bot registers them again by itself on its next message or app request, so there's no need to open `/setup` after each deploy.
 5. Mini app: in @BotFather, open your bot → **Bot Settings** → **Configure Mini App** → enable it with the URL `https://econ315-score-bot.<your-subdomain>.workers.dev/app/`. This makes the app's buttons and `t.me/<bot>?startapp` links work in groups.
 6. Add the bot to the group and **make it an admin** with the "Delete messages" right. The admin role lets it send ephemeral messages reliably, and lets it see topic names. The delete right lets it remove commands that people typed visibly.
-7. Optional: to show the [Hero beta](#hero-attendance-testing) to someone who isn't a group admin, add a secret named `HERO_TESTERS` with their Telegram user IDs, separated by commas, the same way as `BOT_TOKEN` in step 3. Use a secret, not a variable, so the IDs stay out of this public repo.
+7. Optional: to show the [Hero tab](#hero-tab-testing) to someone who isn't a group admin, add a secret named `HERO_TESTERS` with their Telegram user IDs, separated by commas, the same way as `BOT_TOKEN` in step 3. Use a secret, not a variable, so the IDs stay out of this public repo.
 
 Deadlines, topic names and the rows read from linked sheets live in a SQLite Durable Object (`Store`), which also does the reading. A cron trigger checks for deadline reminders every 15 minutes. Both are declared in `wrangler.toml`, so a deploy creates them.
 
