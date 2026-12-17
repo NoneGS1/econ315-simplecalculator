@@ -337,6 +337,8 @@ button { font: inherit; color: inherit; }
 .gpa-label { color: var(--hint); font-size: 13.5px; font-weight: 500; }
 .gpa-big { margin: 2px 0 3px; font-size: 48px; font-weight: 700; line-height: 1; letter-spacing: -.03em; }
 .gpa-meta { color: var(--hint); font-size: 13.5px; }
+.gpa-now { margin-top: 7px; color: var(--hint); font-size: 14px; }
+.gpa-now b { color: var(--text); font-weight: 700; font-variant-numeric: tabular-nums; }
 .gpa-chart { position: relative; height: 176px; margin: 8px -4px 0; touch-action: pan-y; user-select: none;
   -webkit-user-select: none; border-radius: 10px; outline: none; }
 .gpa-chart:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
@@ -358,6 +360,8 @@ button { font: inherit; color: inherit; }
 .gpa-tip b { font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .gpa-tip span { font-size: 13px; font-weight: 500; }
 .gpa-tip small { color: var(--hint); font-size: 12px; }
+.hsems > .row:first-child::before { content: ""; position: absolute; top: 0; right: 0; left: var(--inset, 16px);
+  border-top: .5px solid var(--sep); }
 .hsems .gp { flex: none; text-align: right; line-height: 1.2; font-variant-numeric: tabular-nums; }
 .hsems .gp b { display: block; font-size: 17px; font-weight: 700; }
 .hsems .gp small { display: block; color: var(--hint); font-size: 12px; font-weight: 500; }
@@ -410,6 +414,7 @@ button { font: inherit; color: inherit; }
 
 /* exam needed for each grade */
 .needs-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.needs-grid.one { grid-template-columns: minmax(0, 1fr); }
 .nchip { display: grid; justify-items: center; gap: 1px; padding: 9px 2px 8px; border-radius: 12px; line-height: 1.15;
   font-variant-numeric: tabular-nums; background: rgb(128 128 128 / .14); background: color-mix(in srgb, var(--g) 13%, transparent); }
 .nchip span { font-size: 13px; font-weight: 700; color: var(--g); }

@@ -3,11 +3,11 @@
 // device only; so is the student ID, which is sent only to look up their rows
 // in the sheets linked in their class groups.
 
-import { fmt } from "/calc.js";
+import { PASS, fmt } from "/calc.js";
 import { COURSES, GRADES, TERM, courseFor, courseTotal, finalNeeded, gpa, letterFor } from "/courses.js";
 import {
-  ATTENDANCE, HeroError, admissionOf, creditLookup, currentSemester, dataLayout, examNeeded, gpaOf, heroCredits, heroGradebook,
-  heroLogin, heroSemesters, termOf,
+  ATTENDANCE, HeroError, admissionOf, creditLookup, currentSemester, dataLayout, examNeeded, gpaMark, gpaOf, heroCredits,
+  heroGradebook, heroLogin, heroSemesters, heroSubjectInfo, isPassFail, passNeeded, passedOf, termOf,
 } from "/hero.js";
 
 // ---- Telegram ---------------------------------------------------------------
@@ -141,8 +141,8 @@ const icon = (name, cls = "") =>
   `<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
 const chevron = icon("chevron", "chev");
 
-// Grade colors: A green, B blue, C amber, D orange, F red.
-const family = (letter) => ({ "A+": "a", A: "a", "B+": "b", B: "b", "C+": "c", C: "c", D: "d" })[letter] ?? "f";
+// Grade colors: A green, B blue, C amber, D orange, F red. P (passed) is green too.
+const family = (letter) => ({ "A+": "a", A: "a", P: "a", "B+": "b", B: "b", "C+": "c", C: "c", D: "d" })[letter] ?? "f";
 const badge = (letter, size = "") => `<div class="badge ${size} g-${family(letter)}">${letter}</div>`;
 const points = (p) => p.toFixed(2).replace(/0$/, ""); // 4.0, 3.5, 2.75
 
@@ -271,8 +271,9 @@ function groupDeadlines(list, tz, now = Date.now()) {
 // talks to Hero straight from this phone (see /hero.js). The password is never
 // saved; Hero's login token and the grades last read stay on this phone only.
 const HERO_KEY = "hero-v1"; // { token, email }
-// { semesters, listAt, credits: { ids, names, at }, books: { [semester id]: { subjects, columns, at } } }
-const HERO_CACHE_KEY = "hero-cache-v4";
+// { semesters, listAt, credits: { ids, names, at }, books: { [semester id]: { subjects, columns, at } },
+//   info: { "<subject id>:<load id>": { controls, credits, at }, or { failed, at } } }
+const HERO_CACHE_KEY = "hero-cache-v5";
 const HERO_TAB_KEY = "hero-tab-v1"; // true while the server lets this user see the tab
 const HERO_FRESH = 10 * 60e3; // the chosen semester's grades are read again after this long
 const HERO_PAST_FRESH = 3 * DAY; // the other semesters' (for the GPA) after this long
@@ -293,13 +294,15 @@ const writeJson = (key, value) => {
     else localStorage.setItem(key, JSON.stringify(value));
   } catch {}
 };
-for (const old of ["hero-attendance-v1", "hero-cache-v2", "hero-cache-v3"]) writeJson(old, null); // left by earlier versions
+for (const old of ["hero-attendance-v1", "hero-cache-v2", "hero-cache-v3", "hero-cache-v4"]) writeJson(old, null); // left by earlier versions
 
+const isMap = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 const heroCache = (c) => ({
   semesters: Array.isArray(c?.semesters) ? c.semesters : [],
   listAt: Number(c?.listAt) || 0,
-  credits: c?.credits && typeof c.credits === "object" && !Array.isArray(c.credits) ? c.credits : null,
-  books: c?.books && typeof c.books === "object" && !Array.isArray(c.books) ? c.books : {},
+  credits: isMap(c?.credits) ? c.credits : null,
+  books: isMap(c?.books) ? c.books : {},
+  info: isMap(c?.info) ? c.info : {},
 });
 
 let heroAllowed = readJson(HERO_TAB_KEY) === true;
@@ -313,7 +316,7 @@ const hero = {
   error: null, // { message, kind }
   historyError: false, // some semesters couldn't be read for the GPA
   gpaPick: null, // the semester picked in the GPA chart (its tooltip shows)
-  semsOpen: false, // the GPA's list of semesters is open
+  infoFails: 0, // course pages that couldn't be read on this visit (see loadSubjectInfo)
   form: false, // the Connect form is open
   connecting: false, // logging in
   raw: null, // Hero's last answers, kept in memory for "Copy data layout"
@@ -336,6 +339,23 @@ function isOurTerm(sem) {
   const term = termOf(sem.name);
   return term ? term === termOf(TERM) : sem.id === currentSemester(hero.cache.semesters)?.id;
 }
+
+// Each course's page in Hero says whether it's pass/fail (its final control)
+// and its credits. Read once and kept (see loadSubjectInfo).
+const infoKey = (s) => (s.id && s.loadId ? `${s.id}:${s.loadId}` : null);
+const infoOf = (s) => {
+  const info = hero.cache.info[infoKey(s) ?? ""];
+  return info && !info.failed ? info : null;
+};
+// Pass/fail courses show P or F and stay out of the GPA.
+const passFail = (s) => isPassFail(s.name, infoOf(s)?.controls);
+// A course's credits: from its page, else from Hero's list of subjects.
+function creditsFinder() {
+  const listed = creditLookup(hero.cache.credits);
+  return (s) => infoOf(s)?.credits ?? listed(s);
+}
+// The letter of a final grade, or P or F for a pass/fail course; null before it's in.
+const finalMark = (g, pf) => (g.final === null ? null : pf ? (passedOf(g) ? "P" : "F") : gradeLetter(g.final)?.letter ?? null);
 
 // The server says whether this user may see the tab (group admins and testers).
 // The tab shows at once next time; a link to it (?page=hero) waits for the answer.
@@ -391,17 +411,22 @@ function leftBadge(s) {
   return `<span class="left ${absenceLevel(s.left)}">${esc(label)}</span>`;
 }
 
-// The grade that says most about a course so far: the final grade, else the
-// exam, the admission rating, or the latest rating or average.
-function headline(g, columns) {
-  if (g.final !== null) return { text: `Final grade ${fmt(g.final)}`, letter: gradeLetter(g.final) };
-  if (g.exam !== null) return { text: `Exam ${fmt(g.exam)}` };
-  if (g.admission !== null) return { text: `Admission ${fmt(g.admission)}` };
-  for (const p of [...g.periods].reverse()) {
-    if (p.rating !== null && (!columns || columns.rating)) return { text: `Rating ${fmt(p.rating)}` };
-    if (p.average !== null) return { text: `Average ${fmt(p.average)}` };
+// The grade that says most about a course so far: the final grade (passed or
+// failed, for a pass/fail course), else the exam, the admission rating, or the
+// latest rating or average.
+function headline(g, columns, pf = false) {
+  const mark = finalMark(g, pf);
+  if (g.final !== null) {
+    return { text: pf ? `${mark === "P" ? "Passed" : "Failed"} with ${fmt(g.final)}` : `Final grade ${fmt(g.final)}`, mark };
   }
-  return { text: "No grades yet" };
+  const tag = pf ? " · Pass/fail" : "";
+  if (g.exam !== null) return { text: `Exam ${fmt(g.exam)}${tag}` };
+  if (g.admission !== null) return { text: `Admission ${fmt(g.admission)}${tag}` };
+  for (const p of [...g.periods].reverse()) {
+    if (p.rating !== null && (!columns || columns.rating)) return { text: `Rating ${fmt(p.rating)}${tag}` };
+    if (p.average !== null) return { text: `Average ${fmt(p.average)}${tag}` };
+  }
+  return { text: `No grades yet${tag}` };
 }
 
 // "4 absences · 6 left", what's left in amber or red when it's 2 or fewer.
@@ -415,12 +440,14 @@ function absenceLine(s, finished) {
 }
 
 // Before the exam: the grade above the one the admission rating is at, and
-// the exam score it needs (like "Next grade" on the Grades tab).
-function nextNeed(g) {
+// the exam score it needs (like "Next grade" on the Grades tab). For a
+// pass/fail course, the exam score it needs to pass.
+function nextNeed(g, pf = false) {
   if (g.admission === null || g.exam !== null || g.retake !== null || g.final !== null) return null;
+  if (pf) return { label: "Pass", need: passNeeded(g.admission) };
   const i = GRADES.indexOf(letterFor(g.admission));
   const next = GRADES[Math.max(0, i - 1)];
-  return { next, need: examNeeded(g.admission, next.min) };
+  return { label: next.letter, need: examNeeded(g.admission, next.min) };
 }
 
 const subjectKey = (sem, s) => `${sem.id}:${s.name}`;
@@ -428,13 +455,14 @@ const subjectKey = (sem, s) => `${sem.id}:${s.name}`;
 // One course in the list; tap it to open its page.
 function subjectRow(s, sem, columns) {
   const c = s.course ? courseById(s.course) : null;
-  const head = headline(s.grades, columns);
-  const lead = head.letter ? badge(head.letter.letter) : `<div class="badge emoji" aria-hidden="true">${c ? c.emoji : "📘"}</div>`;
-  const n = nextNeed(s.grades);
+  const pf = passFail(s);
+  const head = headline(s.grades, columns, pf);
+  const lead = head.mark ? badge(head.mark) : `<div class="badge emoji" aria-hidden="true">${c ? c.emoji : "📘"}</div>`;
+  const n = nextNeed(s.grades, pf);
   const next = !n ? ""
-    : `<div class="next">${n.need === null ? `<small>${n.next.letter}</small><span class="muted">out of reach</span>`
-      : n.need === 0 ? `<small>${n.next.letter}</small><span class="muted">any score</span>`
-        : `<small>${n.next.letter} needs</small><b>${n.need}</b>`}</div>`;
+    : `<div class="next">${n.need === null ? `<small>${n.label}</small><span class="muted">out of reach</span>`
+      : n.need === 0 ? `<small>${n.label}</small><span class="muted">any score</span>`
+        : `<small>${n.label} needs</small><b>${n.need}</b>`}</div>`;
   const absences = absenceLine(s, s.grades.final !== null);
   return `<button class="row course" data-subject="${esc(subjectKey(sem, s))}">
       ${lead}
@@ -485,7 +513,7 @@ function heroPage() {
     const mine = isOurTerm(sem) ? book.subjects.filter((s) => s.course) : [];
     const rest = book.subjects.filter((s) => !mine.includes(s));
     const group = (title, list) => (list.length
-      ? `<h2 class="section-head">${title}${list.some((s) => nextNeed(s.grades)) ? '<span class="aside">Next grade</span>' : ""}</h2>
+      ? `<h2 class="section-head">${title}${list.some((s) => nextNeed(s.grades, passFail(s))) ? '<span class="aside">Next grade</span>' : ""}</h2>
         <section class="card list badges hsubjects">${list.map((s) => subjectRow(s, sem, book.columns)).join("")}</section>`
       : "");
     body = mine.length ? group("Your courses", mine) + group("Other subjects", rest) : group("Courses", rest);
@@ -516,28 +544,47 @@ function renderHero() {
 
 // ---- GPA from Hero: every semester's final grades ---------------------------------------
 
-// GPA by semester, oldest first. Semesters that are over count their final
-// grades; the current one (or one still going) counts "so far", with an
-// estimate for each course (see gpaOf), until all its final grades are in.
-// `overall`: the semesters that are over, together.
+// What the Grades tab predicts for one of our courses (with the final exam
+// score expected there), when it has scores there.
+function predicted(s) {
+  const c = s.course ? courseById(s.course) : null;
+  return c && hasScores(c) ? totalOf(c) : null;
+}
+
+// The mark a course counts with while its semester is going on: its final
+// grade, else what the Grades tab predicts, else Hero's estimate (gpaMark).
+const markSoFar = (s) => s.grades.final ?? predicted(s) ?? gpaMark(s.grades, true);
+
+// GPA by semester, oldest first, without pass/fail courses. Semesters that are
+// over count their final grades; the current one (or one still going) counts
+// "so far", with markSoFar, until all its final grades are in. `overall`: the
+// semesters that are over, together; `withNow`: with those going on as well.
 function heroGpa() {
-  const creditsOf = creditLookup(hero.cache.credits);
+  const creditsOf = creditsFinder();
   const now = currentSemester(hero.cache.semesters);
   const t = Date.now() / 1000;
   const points = [];
   const done = [];
+  const going = new Set();
   for (const sem of [...hero.cache.semesters].reverse()) {
-    const subjects = hero.cache.books[sem.id]?.subjects;
-    if (!subjects?.length) continue;
+    const all = hero.cache.books[sem.id]?.subjects;
+    if (!all?.length) continue;
+    const subjects = all.filter((s) => !passFail(s));
     const finals = subjects.filter((s) => s.grades.final !== null).length;
     const open = sem.id === now?.id || (sem.end !== null && sem.end > t);
     const soFar = open && finals < subjects.length;
-    const g = gpaOf(subjects, creditsOf, { estimate: soFar });
+    const g = gpaOf(subjects, creditsOf, soFar ? { markOf: markSoFar } : {});
     if (!g) continue;
-    points.push({ ...g, sem, soFar, finals, total: subjects.length });
-    if (!soFar) done.push(...subjects);
+    const predictions = soFar ? subjects.filter((s) => s.grades.final === null && predicted(s) !== null).length : 0;
+    points.push({ ...g, sem, soFar, finals, total: subjects.length, passFails: all.length - subjects.length, predictions });
+    if (soFar) subjects.forEach((s) => going.add(s));
+    else done.push(...subjects);
   }
-  return { points, overall: gpaOf(done, creditsOf) };
+  const overall = gpaOf(done, creditsOf);
+  const withNow = overall && going.size
+    ? gpaOf([...done, ...going], creditsOf, { markOf: (s) => (going.has(s) ? markSoFar(s) : s.grades.final) })
+    : null;
+  return { points, overall, withNow };
 }
 
 const gpaText = (g) => g.toFixed(2);
@@ -552,10 +599,15 @@ function deltaTag(gpa, before) {
   return `<small class="delta ${up ? "up" : "down"}"><i aria-hidden="true">${up ? "▲" : "▼"}</i><span class="sr">${up ? "up" : "down"} </span>${(Math.abs(d) / 100).toFixed(2)}</small>`;
 }
 
-// "30 credits · 6 courses", or for the semester going on now, how many final grades are in.
-const pointMeta = (p) => (p.soFar
-  ? `So far · ${p.finals} of ${p.total} final grades in`
-  : [p.weighted ? `${fmt(p.credits)} credits` : null, pluralize(p.courses, "course")].filter(Boolean).join(" · "));
+// "30 credits · 6 courses", or for the semester going on now, how many final
+// grades are in. The list adds "· 1 pass/fail" (the tooltip stays short), and
+// keeps each part on one line.
+const pointParts = (p) => (p.soFar
+  ? ["So far", `${p.finals} of ${p.total} final grades in`]
+  : [p.weighted ? `${fmt(p.credits)} credits` : null, pluralize(p.courses, "course")].filter(Boolean));
+const pointMeta = (p) => pointParts(p).join(" · ");
+const pointRow = (p) => [...pointParts(p), p.passFails && !p.soFar ? `${p.passFails} pass/fail` : null]
+  .filter(Boolean).map((x) => `<span class="nw">${esc(x)}</span>`).join(" · ");
 
 // The semester's GPA beside the semester menu.
 function semGpaTag(sem) {
@@ -563,23 +615,37 @@ function semGpaTag(sem) {
   return p ? `${p.soFar ? "So far" : "GPA"} <b>${gpaText(p.gpa)}</b>` : "";
 }
 
-// The overall GPA, a chart of the GPA by semester, and the semesters (the
+// Why the semester going on now is an estimate, and what it's made of.
+function soFarNote(p) {
+  const name = semName(p.sem);
+  const open = p.total - p.finals; // courses without a final grade
+  if (p.predictions === open) return `${name} is an estimate until its final grades are in, from what the Grades tab predicts.`;
+  if (p.predictions) {
+    return `${name} is an estimate until its final grades are in: courses with your scores in the Grades tab count with what it predicts, the others as if each exam goes as well as your admission rating.`;
+  }
+  const unscored = isOurTerm(p.sem) && hero.cache.books[p.sem.id]?.subjects?.some((s) => s.course && s.grades.final === null);
+  return `${name} is an estimate until its final grades are in: each exam is taken to go as well as your admission rating.${unscored ? " Add your scores in the Grades tab to use its predictions instead." : ""}`;
+}
+
+// The overall GPA, a chart of the GPA by semester, and every semester (the
 // chart's numbers as a list: tap one to see its courses).
 function gpaSection() {
-  const { points, overall } = heroGpa();
+  const { points, overall, withNow } = heroGpa();
   gpaPoints = points;
   const reading = hero.loading.has("history");
   if (!points.length && !reading) return "";
-  const last = points[points.length - 1];
-  const soFar = last?.soFar ? last : null;
+  const open = points.filter((p) => p.soFar);
+  const soFar = open[open.length - 1] ?? null;
   const main = overall ?? soFar;
-  const semesters = points.filter((p) => !p.soFar).length;
+  const semesters = points.length - open.length;
   const figure = !main ? "" : `<div class="gpa-head">
       <div class="gpa-label">${overall ? "Overall GPA" : "GPA so far"}</div>
       <div class="gpa-big">${gpaText(main.gpa)}</div>
       <div class="gpa-meta">${esc(overall
     ? [overall.weighted ? `${fmt(overall.credits)} credits` : pluralize(overall.courses, "course"), pluralize(semesters, "semester")].join(" · ")
-    : `An estimate · ${main.finals} of ${main.total} final grades in`)}</div></div>`;
+    : `An estimate · ${main.finals} of ${main.total} final grades in`)}</div>
+      ${withNow ? `<div class="gpa-now">With ${esc(open.map((p) => semName(p.sem)).join(" and "))} so far: <b>${gpaText(withNow.gpa)}</b></div>` : ""}
+    </div>`;
   const label = `GPA by semester: ${points.map((p) => `${semName(p.sem)} ${gpaText(p.gpa)}${p.soFar ? " so far" : ""}`).join(", ")}`;
   const chart = points.length >= 2
     ? `<figure class="gpa-chart" id="gpa-chart" tabindex="0" role="group" aria-label="${esc(label)}"><div class="gpa-tip" role="status" aria-live="polite" hidden></div></figure>`
@@ -587,26 +653,21 @@ function gpaSection() {
   const notes = [
     reading && points.length ? "Reading more semesters from Hero…" : "",
     hero.historyError ? "Some semesters couldn't be read from Hero. Refresh to try again." : "",
-    soFar ? `${semName(soFar.sem)} is an estimate until its final grades are in: each exam is taken to go as well as your admission rating.` : "",
+    soFar ? soFarNote(soFar) : "",
+    points.some((p) => p.passFails) ? "Pass/fail courses show P or F and don't count." : "",
     overall && !overall.weighted ? "Hero sent no credits, so every course counts the same." : "",
     overall?.skipped ? `${pluralize(overall.skipped, "course")} without credits in Hero ${overall.skipped === 1 ? "isn't" : "aren't"} counted.` : "",
   ].filter(Boolean).join(" ");
-  // The chart's numbers, newest first: tap a semester to see its courses.
-  // (With one semester, the figure above says it all.)
+  // Every semester, newest first: tap one to see its courses. (With one
+  // semester, the figure above says it all.)
   const rows = points.map((p, i) => `<button class="row hsem" data-hero-pick="${esc(p.sem.id)}">
-      <div class="body"><div class="t">${esc(semName(p.sem))}</div><div class="s">${esc(pointMeta(p))}</div></div>
+      <div class="body"><div class="t">${esc(semName(p.sem))}</div><div class="s">${pointRow(p)}</div></div>
       <div class="gp"><b>${gpaText(p.gpa)}</b>${i ? deltaTag(p.gpa, points[i - 1].gpa) : ""}</div>${chevron}</button>`).reverse();
-  const table = rows.length >= 2
-    ? `<details class="more hsems"${hero.semsOpen ? " open" : ""}><summary>Show ${rows.length} semesters</summary>${rows.join("")}</details>`
-    : "";
+  const table = rows.length >= 2 ? `<div class="hsems">${rows.join("")}</div>` : "";
   return `<h2 class="section-head">GPA<span class="aside">Out of 4.5</span></h2>
     <section class="card list hgpa"><div class="gpa-body">${figure}${chart}</div>${table}</section>
     ${notes ? `<p class="note">${esc(notes)}</p>` : ""}`;
 }
-// The semester list stays open while the page is redrawn.
-document.addEventListener("toggle", (e) => {
-  if (e.target.matches?.("details.hsems")) hero.semsOpen = e.target.open;
-}, true);
 
 // ---- the GPA chart: a line of the GPA by semester ----------------------------------------
 // Drawn after the page is laid out, at the width it gets, so its text keeps its
@@ -812,15 +873,15 @@ function rowsWithMore(rows, shown) {
 }
 
 // Admission rating + exam = final grade, in three tiles.
-function equation(g) {
+function equation(g, pf = false) {
   if (g.admission === null && g.exam === null && g.retake === null && g.final === null) return "";
-  const l = gradeLetter(g.final);
+  const mark = finalMark(g, pf);
   const term = (label, value, note, cls = "") =>
     `<div class="term${value === null ? " unknown" : ""}${cls}"><small>${label}</small><b>${value === null ? "?" : fmt(value)}</b><i>${note}</i></div>`;
   return `<div class="eq" role="group" aria-label="Final grade: 60% admission rating and 40% exam">
       ${term("Admission", g.admission, "60%")}<span class="op">+</span>
       ${term(g.retake !== null ? "Retake" : "Exam", g.retake ?? g.exam, "40%")}<span class="op">=</span>
-      ${term("Final", g.final, l ? l.letter : "&nbsp;", l ? ` total g-${family(l.letter)}` : "")}
+      ${term("Final", g.final, mark ?? "&nbsp;", mark ? ` total g-${family(mark)}` : "")}
     </div>`;
 }
 
@@ -835,23 +896,25 @@ function breakdown(g) {
   return rows.length ? `<div class="kv">${rows.map(([k, v]) => `<div><span>${esc(k)}</span><b>${fmt(v)}</b></div>`).join("")}</div>` : "";
 }
 
-// Before the exam: the lowest exam score for each grade.
-function examCard(g, columns) {
+// Before the exam: the lowest exam score for each grade (for a pass/fail
+// course, to pass).
+function examCard(g, columns, pf = false) {
   if (g.exam !== null || g.retake !== null || g.final !== null) return "";
   const basis = admissionOf(g, columns);
   if (!basis) return "";
-  const chips = GRADES.filter((x) => x.letter !== "F").map((x) => {
-    const need = examNeeded(basis.value, x.min);
+  const chip = (label, need) => {
     const [value, cls, says] = need === null ? ["✕", " off", "out of reach"]
       : need === 0 ? ["✓", " ok", "any score"] : [need, "", `${need} or more`];
-    return `<div class="nchip g-${family(x.letter)}${cls}" role="listitem" aria-label="${x.letter}: ${says}"><span>${x.letter}</span><b>${value}</b></div>`;
-  }).join("");
+    return `<div class="nchip g-${pf ? "a" : family(label)}${cls}" role="listitem" aria-label="${label}: ${says}"><span>${label}</span><b>${value}</b></div>`;
+  };
+  const chips = pf ? chip("Pass", passNeeded(basis.value))
+    : GRADES.filter((x) => x.letter !== "F").map((x) => chip(x.letter, examNeeded(basis.value, x.min))).join("");
   const admitted = basis.estimated || g.admitted === null ? ""
     : g.admitted ? '<p class="adm ok">✓ Admitted to the exam</p>'
       : '<p class="adm bad">Hero shows you as not admitted to this exam.</p>';
   const from = basis.estimated ? `Hero hasn't set your admission rating yet, so this uses your rating so far, ${fmt(basis.value)}. ` : "";
-  return `<h2 class="section-head">Exam needed<span class="aside">For each grade</span></h2>
-    <section class="card">${admitted}<div class="needs-grid" role="list">${chips}</div></section>
+  return `<h2 class="section-head">Exam needed<span class="aside">${pf ? "To pass" : "For each grade"}</span></h2>
+    <section class="card">${admitted}<div class="needs-grid${pf ? " one" : ""}" role="list">${chips}</div></section>
     <p class="note">${esc(from)}Final grade = 60% admission rating + 40% exam. ✓: any score will do. ✕: out of reach, even with 100.</p>`;
 }
 
@@ -940,17 +1003,21 @@ function marksCard(s) {
 function renderHeroSubject({ sem, book, s }) {
   const c = s.course ? courseById(s.course) : null;
   const g = s.grades;
-  const l = gradeLetter(g.final);
-  const grade = equation(g) + breakdown(g);
+  const pf = passFail(s);
+  const mark = finalMark(g, pf);
+  const grade = equation(g, pf) + breakdown(g);
+  const credits = creditsFinder()(s);
+  const about = [pf ? "Pass/fail" : null, credits ? pluralize(credits, "credit") : null].filter(Boolean).join(" · ");
   view.innerHTML = `
     <header class="topbar" id="topbar">
       ${inTg ? "" : `<button class="back" data-action="back" aria-label="Back">${icon("back")}</button>`}
       <div class="name"><b>${esc(c ? `${c.emoji} ${c.short}` : s.name)}</b><small>${esc([semName(sem), c?.code].filter(Boolean).join(" · "))}</small></div>
-      ${l ? `<span class="pill g-${family(l.letter)}"><b>${l.letter}</b>${fmt(g.final)}</span>` : ""}
+      ${mark ? `<span class="pill g-${family(mark)}"><b>${mark}</b>${fmt(g.final)}</span>` : ""}
     </header>
-    <h2 class="section-head">Grade</h2>
+    <h2 class="section-head">Grade${about ? `<span class="aside">${esc(about)}</span>` : ""}</h2>
     <section class="card hgrade">${grade || '<p class="hero-none">No grades in Hero yet.</p>'}</section>
-    ${examCard(g, book.columns)}
+    ${pf ? `<p class="note">A pass/fail course: a final grade of ${PASS} or more passes. It shows P or F and doesn't count toward your GPA.</p>` : ""}
+    ${examCard(g, book.columns, pf)}
     ${attendanceCard(s)}
     ${marksCard(s)}
     <p class="foot">From Hero ${ago(book.at)}</p>`;
@@ -964,6 +1031,7 @@ const old = (at, fresh) => !at || Date.now() - at >= fresh;
 async function loadHero({ force = false } = {}) {
   if (!hero.login) return;
   const token = hero.login.token;
+  if (force) hero.infoFails = 0;
   try {
     if (!hero.cache.semesters.length || old(hero.cache.listAt, HERO_LIST_FRESH)) {
       if (hero.loading.has("list")) return;
@@ -1005,18 +1073,60 @@ async function loadHero({ force = false } = {}) {
   loadHeroHistory({ credits: force });
 }
 
-// The GPA needs every semester's final grades, and the credits from Hero's
-// list of subjects. Semesters not read yet (or not for HERO_PAST_FRESH) are
-// read in the background, one at a time, the latest first; `credits` reads
-// the credits again as well. A semester that can't be read is tried again on
-// the next visit.
+// Reads the pages of these courses that aren't on the phone yet (see infoOf),
+// three at a time. Logged out or offline: throws. After three that can't be
+// read, the rest wait for the next visit (or Refresh); one that couldn't be
+// read is tried again after HERO_PAST_FRESH. True when something came in.
+async function loadSubjectInfo(token, subjects) {
+  const due = (s) => {
+    const key = infoKey(s);
+    const info = key ? hero.cache.info[key] : null;
+    return !!key && (!info || (!!info.failed && old(info.at, HERO_PAST_FRESH)));
+  };
+  const todo = subjects.filter(due);
+  let changed = false;
+  while (todo.length && hero.infoFails < 3) {
+    const got = await Promise.all(todo.splice(0, 3).map((s) => heroSubjectInfo(token, s).then(({ info, raw }) => {
+      if (!hero.raw?.subject) hero.raw = { ...hero.raw, subject: raw }; // one is enough for "Copy data layout"
+      return [s, { ...info, at: Date.now() }];
+    }, (e) => {
+      if (e.kind === "expired" || e.kind === "network") throw e;
+      if (!(e instanceof HeroError)) console.error(e);
+      if (e.raw) hero.raw = { ...hero.raw, ...e.raw };
+      hero.infoFails += 1;
+      return [s, { failed: true, at: Date.now() }];
+    })));
+    if (hero.login?.token !== token) return false;
+    for (const [s, info] of got) hero.cache.info[infoKey(s)] = info;
+    saveHeroCache();
+    changed = true;
+  }
+  return changed;
+}
+
+// The GPA needs every semester's final grades, each course's page (whether
+// it's pass/fail, and its credits), and Hero's list of subjects (the credits
+// of courses whose page has none). The pages of the semester shown come
+// first; then the semesters not read yet (or not for HERO_PAST_FRESH) are read
+// in the background, one at a time, the latest first, each with its courses'
+// pages. `credits` reads the list of subjects again as well. What can't be
+// read is tried again on the next visit.
 async function loadHeroHistory({ credits = false } = {}) {
   if (!hero.login || hero.loading.has("history")) return;
   const token = hero.login.token;
   hero.loading.add("history");
   hero.historyError = false;
   paintGpa();
+  // After a semester's grades or course pages came in.
+  const repaint = (sem) => {
+    if (hero.login?.token !== token) return;
+    if (sem.id === heroSemester()?.id) paintHero();
+    else paintGpa();
+  };
   try {
+    const shown = heroSemester();
+    if (shown && await loadSubjectInfo(token, hero.cache.books[shown.id]?.subjects ?? [])) repaint(shown);
+    if (hero.login?.token !== token) return;
     if (credits || old(hero.cache.credits?.at, HERO_LIST_FRESH)) {
       const got = await heroCredits(token).catch((e) => {
         if (e.kind === "expired" || e.kind === "network") throw e;
@@ -1032,24 +1142,27 @@ async function loadHeroHistory({ credits = false } = {}) {
     const t = Date.now() / 1000;
     for (const sem of hero.cache.semesters) {
       if (sem.start !== null && sem.start > t) continue; // hasn't started
-      if (hero.loading.has(sem.id) || !old(hero.cache.books[sem.id]?.at, HERO_PAST_FRESH)) continue;
-      hero.loading.add(sem.id);
-      try {
-        const got = await heroGradebook(token, sem, { ours: isOurTerm(sem) });
-        if (hero.login?.token !== token) return;
-        hero.cache.books[sem.id] = { subjects: got.subjects, columns: got.columns, at: Date.now() };
-        saveHeroCache();
-      } catch (e) {
-        // Logged out or offline: stop. Anything else: on to the next semester.
-        if (e.kind === "expired" || e.kind === "network") throw e;
-        if (!(e instanceof HeroError)) console.error(e);
-        if (hero.login?.token === token) hero.historyError = true;
-      } finally {
-        hero.loading.delete(sem.id);
+      let changed = false;
+      if (!hero.loading.has(sem.id) && old(hero.cache.books[sem.id]?.at, HERO_PAST_FRESH)) {
+        hero.loading.add(sem.id);
+        try {
+          const got = await heroGradebook(token, sem, { ours: isOurTerm(sem) });
+          if (hero.login?.token !== token) return;
+          hero.cache.books[sem.id] = { subjects: got.subjects, columns: got.columns, at: Date.now() };
+          saveHeroCache();
+          changed = true;
+        } catch (e) {
+          // Logged out or offline: stop. Anything else: on to the next semester.
+          if (e.kind === "expired" || e.kind === "network") throw e;
+          if (!(e instanceof HeroError)) console.error(e);
+          if (hero.login?.token === token) hero.historyError = true;
+        } finally {
+          hero.loading.delete(sem.id);
+        }
       }
       if (hero.login?.token !== token) return;
-      if (sem.id === heroSemester()?.id) paintHero();
-      else paintGpa();
+      if (await loadSubjectInfo(token, hero.cache.books[sem.id]?.subjects ?? [])) changed = true;
+      if (changed) repaint(sem);
     }
   } catch (e) {
     if (e.kind === "expired") heroFailed(e, token);
@@ -1084,6 +1197,7 @@ function forgetHero() {
   hero.pick = null;
   hero.gpaPick = null;
   hero.historyError = false;
+  hero.infoFails = 0;
   hero.raw = null;
   hero.layout = null;
   hero.copied = false;
@@ -1094,6 +1208,15 @@ function forgetHero() {
 async function copyHeroLayout() {
   if (!hero.raw) await loadHero({ force: true });
   if (!hero.raw) return;
+  // A course's page too, when none was read on this visit (they're kept on the phone).
+  const s = hero.raw.subject ? null : hero.cache.books[heroSemester()?.id]?.subjects?.find(infoKey);
+  if (s && hero.login) {
+    await heroSubjectInfo(hero.login.token, s).then(({ raw }) => {
+      hero.raw = { ...hero.raw, subject: raw };
+    }, (e) => {
+      if (e.raw) hero.raw = { ...hero.raw, ...e.raw };
+    });
+  }
   const text = JSON.stringify(dataLayout(hero.raw), null, 1);
   let copied = false;
   try {

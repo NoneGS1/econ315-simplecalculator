@@ -13,12 +13,14 @@
 //   GET  /gradebook/gradebook-data?semester_id=…  → grades and attendance
 //   GET  /gradebook/semester-settings?id=…        → which grade columns apply
 //   GET  /subject/my-list                         → every semester's subjects, with credits
+//   GET  /gradebook/subject?subject_id=…&load_id=… → one course's page: final control, credits
 //
 // Hero's final grade is 60% of the admission rating and 40% of the exam, which
 // gives the exam score needed for each grade (examNeeded). The GPA is worked
 // out here from the final grades and credits (gpaOf), on the university's
-// 4.5 scale.
+// 4.5 scale. Pass/fail courses (isPassFail) get P or F and stay out of it.
 
+import { PASS } from "./calc.js";
 import { COURSES, courseFor, letterFor } from "./courses.js";
 
 export const HERO_API = "https://api.newuzbekistan.hero.study/v1";
@@ -239,7 +241,8 @@ function readLessons(events) {
 // more are allowed before the limit. `counted` are the absences that count
 // toward the limit (only the unexcused ones in some semesters, then
 // `onlyUnexcused`), and `limit` is how many may count in all. `id` is Hero's
-// subject ID, which finds the subject's credits. `ours`: match subjects to our
+// subject ID, which finds the subject's credits, and `loadId` its run this
+// semester (both open its page, see heroSubjectInfo). `ours`: match subjects to our
 // courses (only for the term our courses are for, as other terms have other
 // courses with similar names).
 export function readGradebook(book, { ours = true } = {}) {
@@ -255,6 +258,8 @@ export function readGradebook(book, { ours = true } = {}) {
   // The subject's ID: its admission row and marks carry it (the list's keys may be other IDs).
   const idIn = (s, admit, key) => [admit.subject_id, obj(s.final_grade)?.subject_id, obj(s.rd)?.subject_id,
     obj(list(s.events)[0])?.subject_id, key].map(idOf).find((id) => id !== null) ?? null;
+  const loadIn = (s) => [obj(s.subject)?.load_id, obj(s.final_grade)?.load_id, obj(s.rd)?.load_id,
+    obj(list(s.average)[0])?.load_id, obj(list(s.rating)[0])?.load_id].map(idOf).find((id) => id !== null) ?? null;
   return Object.entries(subjects)
     .filter(([, s]) => s && typeof s === "object")
     .map(([key, s]) => {
@@ -268,6 +273,7 @@ export function readGradebook(book, { ours = true } = {}) {
       const counted = only ? unexcused : used;
       return {
         id: idIn(s, admit, key),
+        loadId: loadIn(s),
         name,
         code: code || null,
         course: ours ? courseOfSubject(name, code)?.id ?? null : null,
@@ -388,13 +394,14 @@ export function gpaMark(g, estimate = false) {
 
 // The GPA of some courses: the credit-weighted average of their grade points.
 // Courses count with their final grade, or with `estimate`, gpaMark's estimate
-// until it's in (`estimated` of them). When Hero gives credits, courses
-// without credits don't count (`skipped`); when it gives none at all, every
-// course counts the same (`weighted` false, `credits` null). Null when no
-// course counts.
-export function gpaOf(subjects, creditsOf = () => null, { estimate = false } = {}) {
+// until it's in (`estimated` of them); `markOf` gives each course's mark
+// instead. When Hero gives credits, courses without credits don't count
+// (`skipped`); when it gives none at all, every course counts the same
+// (`weighted` false, `credits` null). Null when no course counts. Leave
+// pass/fail courses out before.
+export function gpaOf(subjects, creditsOf = () => null, { estimate = false, markOf = (s) => gpaMark(s.grades, estimate) } = {}) {
   const marked = list(subjects)
-    .map((s) => ({ mark: gpaMark(s.grades, estimate), credits: creditsOf(s), estimated: s.grades.final === null }))
+    .map((s) => ({ mark: num(markOf(s)), credits: creditsOf(s), estimated: s.grades.final === null }))
     .filter((x) => x.mark !== null);
   const weighted = marked.some((x) => x.credits !== null);
   const counted = weighted ? marked.filter((x) => x.credits !== null) : marked;
@@ -429,6 +436,50 @@ export async function heroGradebook(token, semester, { fetchFn = fetch, ours = t
     return { subjects: readGradebook(gradebook, { ours }), columns: columnsOf(semesterSettings), raw };
   } catch (e) {
     if (e instanceof HeroError) e.raw = raw;
+    throw e;
+  }
+}
+
+// ---- one course's page: final control and credits ----------------------------------
+
+// What Hero's page for a course says (GET /gradebook/subject, "Final control"
+// there): its forms of final control, such as an exam or a pass/fail test, and
+// its credits (ECTS, else Hero's own credits).
+export function readSubjectInfo(raw) {
+  const data = obj(raw);
+  if (!data) throw new HeroError("Hero's course page came in a form the app doesn't know yet.", "format");
+  const controls = list(data.finalControls).map((c) => clean(typeof c === "string" ? c : obj(c)?.name)).filter(Boolean);
+  const subject = obj(data.subject) ?? {};
+  const credits = [subject.ects, subject.credit_count].map(num).find((c) => c !== null && c > 0) ?? null;
+  return { controls, credits };
+}
+
+// Pass/fail courses get P or F instead of a letter and don't count in the GPA.
+// Hero's final control says so ("Pass/Fail", "Credit", "Зачёт", "Sinov"), unless
+// the course also has an exam or a graded test ("Differentiated credit").
+// History of Uzbekistan is pass/fail at the university, whatever Hero says.
+const PASS_FAIL_CONTROL = /pass|fail|credit|зач[её]т|sinov/i;
+const GRADED_CONTROL = /exam|экзам|imtihon|differ|дифф|graded/i;
+const PASS_FAIL_NAME = /history of uzbekistan|o['ʻ’‘`]?zbekiston tarixi|история узбекистана/i;
+export const isPassFail = (name, controls = []) => PASS_FAIL_NAME.test(name ?? "")
+  || (list(controls).some((c) => PASS_FAIL_CONTROL.test(c)) && !list(controls).some((c) => GRADED_CONTROL.test(c)));
+
+// Whether a pass/fail course is passed: Hero's verdict on the final grade, else
+// a final grade of at least 40 (a D, the lowest pass). Null before it's in.
+export const passedOf = (g) => (g.final === null ? null : g.passed ?? g.final >= PASS);
+
+// Before the exam of a pass/fail course: the exam score it needs to pass.
+export const passNeeded = (admission) => examNeeded(admission, PASS);
+
+// One course's page (see readSubjectInfo), for a subject from readGradebook
+// with its `id` and `loadId`.
+export async function heroSubjectInfo(token, s, { fetchFn = fetch } = {}) {
+  const path = `/gradebook/subject?subject_id=${encodeURIComponent(s.id)}&load_id=${encodeURIComponent(s.loadId)}`;
+  const raw = await call(path, { token, fetchFn });
+  try {
+    return { info: readSubjectInfo(raw), raw };
+  } catch (e) {
+    if (e instanceof HeroError) e.raw = { subject: raw };
     throw e;
   }
 }
