@@ -12,7 +12,7 @@ A Telegram helper bot for the Economics & Data Science, Class of 2028 group chat
   - the final needed for every letter grade (tap one to try it);
   - the course's upcoming deadlines, your exam room and time for it, and its materials.
 - **Deadlines**: at the top, **Just for you**: your own rows from the sheets linked in your class groups (see [Exam rooms](#exam-rooms)), such as each exam's time and room. Below that, upcoming deadlines from the class groups, grouped into Today, Tomorrow, Next 7 days and Later. Each one is labelled with its course or topic. Tap one to open its topic in the group. The tab icon shows how many deadlines and exams are within 3 days.
-- **Materials**: each course's Drive folder, syllabus post and the professors' links.
+- **Materials**: each course's Drive folder, syllabus post and the professors' links, in a card per course. Tap a course to open or close it; the app remembers which ones you left open.
 
 Grading weights come from the syllabuses and live in `public/courses.js`, together with the links. Scores are calculated and saved only on the student's own device: in the browser's storage, and also in Telegram's device storage (Bot API 9.0+) in case the browser's storage is cleared. The app follows the Telegram theme (light or dark) and uses Telegram's back button, haptics and "Add to Home Screen".
 

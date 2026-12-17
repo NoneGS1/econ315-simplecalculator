@@ -109,6 +109,20 @@ button { font: inherit; color: inherit; }
 .tile.site { --tile: #8d5cf6; }
 .tile.sheet { --tile: #1f9d55; }
 .tile.home { --tile: var(--accent); }
+.tile.emoji { background: var(--track); font-size: 17px; line-height: 1; }
+
+/* ---- collapsible course cards (Materials tab) ----------------------------- */
+.folds { margin-top: 4px; }
+.fold > summary { list-style: none; }
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary .chev { transform: rotate(90deg); transition: transform .2s ease; }
+.fold[open] > summary .chev { transform: rotate(-90deg); }
+.fold[open] > summary .t { font-weight: 600; }
+.fold-body { position: relative; }
+.fold-body::before { content: ""; position: absolute; top: 0; right: 0; left: 0; border-top: .5px solid var(--sep); }
+.fold-body .row:first-child::before { display: none; }
+.fold[open] .fold-body { animation: fold-in .2s ease both; }
+@keyframes fold-in { from { opacity: 0; transform: translateY(-4px); } }
 
 /* ---- grade badges --------------------------------------------------------- */
 .badge { flex: none; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 13px;
