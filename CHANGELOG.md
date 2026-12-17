@@ -3,6 +3,11 @@
 All notable changes to the Economics & Data Science, Class of 2028 helper bot.
 Newest first. Each entry links to its pull request.
 
+## 2026-12-17
+
+### Changed
+- **Collapsible materials** ([#16](https://github.com/NoneGS1/econ315-simplecalculator/pull/16)): the Materials tab shows one card per course with its code and number of links. Tap a course to open or close it. The app remembers which ones you left open.
+
 ## 2026-12-16
 
 ### Added

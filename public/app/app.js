@@ -42,6 +42,8 @@ function adopt(saved = {}) {
   // Student ID and group, for exam rooms (see "Just for you" on the Deadlines tab).
   state.sid = SID_RE.test(String(state.sid ?? "")) ? String(state.sid) : null;
   state.group = typeof state.group === "string" && normGroup(state.group) === state.group && state.group ? state.group : null;
+  // Courses opened on the Materials tab (all closed at first).
+  state.open = Array.isArray(state.open) ? state.open.filter((id) => COURSES.some((c) => c.id === id)) : [];
   for (const c of COURSES) {
     const old = state.courses[c.id] ?? {};
     const values = {};
@@ -341,16 +343,21 @@ function materialRows(c) {
       <div class="tile ${tile}">${icon(ic)}</div>
       <div class="body"><div class="t">${esc(title)}</div><div class="s">${esc(sub)}</div></div>
       ${chevron}</a>`;
+  return materialLinks(c).map(([...args]) => row(...args)).join("");
+}
+
+// [tile, icon, title, subtitle, url] for each of a course's links.
+function materialLinks(c) {
   return [
     c.materialsByProfessor
-      ? row("drive", "folder", "Professor's Drive", "Course files from the professor", c.materials)
-      : row("drive", "folder", "Class Drive", "Kept up to date by classmates", c.materials),
-    row("doc", "doc", "Syllabus", "Post in the class group", c.syllabus),
+      ? ["drive", "folder", "Professor's Drive", "Course files from the professor", c.materials]
+      : ["drive", "folder", "Class Drive", "Kept up to date by classmates", c.materials],
+    ["doc", "doc", "Syllabus", "Post in the class group", c.syllabus],
     ...(c.links ?? []).map((l) => {
       const k = LINK_KINDS[kindOf(l.url)];
-      return row(k.tile, k.icon, k.title(l), k.sub(l), l.url);
+      return [k.tile, k.icon, k.title(l), k.sub(l), l.url];
     }),
-  ].join("");
+  ];
 }
 
 // ---- navigation ---------------------------------------------------------------
@@ -707,10 +714,26 @@ function renderMaterials() {
   view.innerHTML = `
     <header class="page-head"><h1 class="title">Materials</h1>
       <p class="subtitle">Drive folders, syllabuses and the professors' links</p></header>
-    ${COURSES.map((c) => `
-      <h2 class="section-head">${c.emoji} ${c.short}<span class="aside">${c.code}</span></h2>
-      <section class="card list icons">${materialRows(c)}</section>`).join("")}`;
+    <div class="folds">${COURSES.map((c) => `
+      <details class="card list icons fold" data-fold="${c.id}"${state.open.includes(c.id) ? " open" : ""}>
+        <summary class="row">
+          <div class="tile emoji">${c.emoji}</div>
+          <div class="body"><div class="t">${c.short}</div><div class="s">${c.code} · ${materialLinks(c).length} links</div></div>
+          ${chevron}</summary>
+        <div class="fold-body">${materialRows(c)}</div>
+      </details>`).join("")}</div>`;
 }
+
+// Remember which courses are open, so the tab looks the same next time.
+document.addEventListener("toggle", (e) => {
+  const id = e.target.dataset?.fold;
+  if (!id || !e.target.matches("details.fold")) return;
+  if (state.open.includes(id) === e.target.open) return; // also fires when a page is drawn open
+  state.open = state.open.filter((x) => x !== id);
+  if (e.target.open) state.open.push(id);
+  haptic.select();
+  save();
+}, true);
 
 // ---- one course -----------------------------------------------------------------------
 const plural = (label) => (label.endsWith("z") ? `${label}zes` : `${label}s`);
