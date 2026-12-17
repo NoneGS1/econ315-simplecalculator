@@ -6,8 +6,8 @@ import assert from "node:assert/strict";
 
 import {
   HERO_API, HeroError, admissionOf, columnsOf, creditLookup, currentSemester, dataLayout, examNeeded, finalFrom, gpaMark,
-  gpaOf, gradePoints, heroCredits, heroGradebook, heroLogin, heroSemesters, heroSubjectInfo, isPassFail, nameKey, passNeeded,
-  passedOf, readCredits, readGradebook, readSubjectInfo, semesterList, termOf,
+  gpaOf, gradePoints, heroCredits, heroGradebook, heroLogin, heroSemesters, heroSubjectInfo, holdEarlyFinal, isPassFail, nameKey,
+  passNeeded, passedOf, readCredits, readGradebook, readSubjectInfo, semesterList, semesterOpen, termOf,
 } from "../public/hero.js";
 import { GRADES } from "../public/courses.js";
 
@@ -415,6 +415,38 @@ test("gpaMark: the final grade, or an estimate until it's in", () => {
   assert.equal(gpaMark(grades({ periods: [period(60, 80), period(50, 70)] }), true), 75); // ratings so far
   assert.equal(gpaMark(grades({ periods: [period(60, null), period(55, null)] }), true), 55); // the latest average
   assert.equal(gpaMark(grades(), true), null);
+});
+
+test("semesterOpen: the current semester, and any whose study dates haven't ended", () => {
+  const list = semesterList(SEMESTERS);
+  const open = (id, now = NOW) => semesterOpen(list.find((s) => s.id === id), list, now);
+  assert.equal(open("405"), true); // the current one
+  assert.equal(open("404"), false); // over
+  // After its study dates, until the next one starts (the exams): still the current one.
+  assert.equal(open("405", Date.parse("2027-01-20")), true);
+  // Between two semesters, the one that ended isn't the current one once another has started.
+  assert.equal(open("404", Date.parse("2026-09-10")), false);
+  assert.equal(semesterOpen(null, list, NOW), false);
+  assert.equal(semesterOpen({ id: "x", end: null }, list, NOW), false);
+  assert.equal(semesterOpen({ id: "x", end: sec("2027-02-01") }, list, NOW), true);
+});
+
+test("holdEarlyFinal: while the semester is going on, a final grade counts once the exam is in", () => {
+  // Before the exam: Hero's final grade is only early.
+  const before = grades({ admission: 70, final: 42, passed: true });
+  assert.deepEqual(holdEarlyFinal(before, true), { ...before, final: null, passed: null, early: 42 });
+  assert.equal(before.final, 42); // not changed
+  // With the exam or its retake in, the final grade counts.
+  assert.equal(holdEarlyFinal(grades({ admission: 70, exam: 80, final: 74 }), true).final, 74);
+  assert.equal(holdEarlyFinal(grades({ admission: 70, retake: 80, final: 74 }), true).final, 74);
+  // Once the semester is over, every final grade counts.
+  assert.equal(holdEarlyFinal(before, false).final, 42);
+  // No final grade: nothing to hold.
+  const none = grades({ admission: 70 });
+  assert.equal(holdEarlyFinal(none, true), none);
+  // An early final grade isn't in the GPA; Hero's estimate counts instead.
+  assert.equal(gpaMark(holdEarlyFinal(before, true)), null);
+  assert.equal(gpaMark(holdEarlyFinal(before, true), true), 70);
 });
 
 test("gpaOf: credit-weighted, on the university's 4.5 scale", () => {
