@@ -7,7 +7,7 @@ import { PASS, fmt } from "/calc.js";
 import { COURSES, GRADES, TERM, courseFor, courseTotal, finalNeeded, gpa, letterFor } from "/courses.js";
 import {
   ATTENDANCE, HeroError, admissionOf, creditLookup, currentSemester, dataLayout, examNeeded, gpaMark, gpaOf, heroCredits,
-  heroGradebook, heroLogin, heroSemesters, heroSubjectInfo, holdEarlyFinal, isPassFail, passNeeded, passedOf, semesterOpen,
+  heroGradebook, heroLogin, heroProfile, heroSemesters, heroSubjectInfo, holdEarlyFinal, isPassFail, passNeeded, passedOf, semesterOpen,
   termOf,
 } from "/hero.js";
 
@@ -46,6 +46,8 @@ function adopt(saved = {}) {
   if (!state.courses || typeof state.courses !== "object") state.courses = {};
   // Student ID and group, for exam rooms (see "Just for you" on the Deadlines tab).
   state.sid = SID_RE.test(String(state.sid ?? "")) ? String(state.sid) : null;
+  // The ID Hero gave (see adoptHeroProfile): filled in once, so clearing it sticks.
+  state.heroSid = SID_RE.test(String(state.heroSid ?? "")) ? String(state.heroSid) : null;
   state.group = typeof state.group === "string" && normGroup(state.group) === state.group && state.group ? state.group : null;
   // Courses opened on the Materials tab (all closed at first).
   state.open = Array.isArray(state.open) ? state.open.filter((id) => COURSES.some((c) => c.id === id)) : [];
@@ -215,7 +217,6 @@ function refreshData({ recheck = false } = {}) {
     if (recheck) (r.error || r.recheck?.failed ? haptic.warn : haptic.done)();
     loadData().then((d) => {
       soonCount = dueSoon(d).length;
-      setHeroAllowed(d);
       render({ animate: false });
     });
   });
@@ -267,15 +268,15 @@ function groupDeadlines(list, tz, now = Date.now()) {
   return groups.filter(([, items]) => items.length);
 }
 
-// ---- Hero tab (testing): grades and attendance from the university's Hero ------------
-// Shown only to group admins and testers for now: the server says who. The app
-// talks to Hero straight from this phone (see /hero.js). The password is never
-// saved; Hero's login token and the grades last read stay on this phone only.
+// ---- Hero tab: grades and attendance from the university's Hero -----------------
+// The app talks to Hero straight from this phone (see /hero.js). The password
+// is never saved; Hero's login token and the grades last read stay on this
+// phone only. (The student ID read from Hero is kept like one typed in, see
+// adoptHeroProfile.)
 const HERO_KEY = "hero-v1"; // { token, email }
 // { semesters, listAt, credits: { ids, names, at }, books: { [semester id]: { subjects, columns, at } },
 //   info: { "<subject id>:<load id>": { controls, credits, at }, or { failed, at } } }
 const HERO_CACHE_KEY = "hero-cache-v5";
-const HERO_TAB_KEY = "hero-tab-v1"; // true while the server lets this user see the tab
 const HERO_FRESH = 10 * 60e3; // the chosen semester's grades are read again after this long
 const HERO_PAST_FRESH = 3 * DAY; // the other semesters' (for the GPA) after this long
 const HERO_LIST_FRESH = 6 * 3600e3; // the lists of semesters and subjects rarely change
@@ -295,7 +296,7 @@ const writeJson = (key, value) => {
     else localStorage.setItem(key, JSON.stringify(value));
   } catch {}
 };
-for (const old of ["hero-attendance-v1", "hero-cache-v2", "hero-cache-v3", "hero-cache-v4"]) writeJson(old, null); // left by earlier versions
+for (const old of ["hero-attendance-v1", "hero-cache-v2", "hero-cache-v3", "hero-cache-v4", "hero-tab-v1"]) writeJson(old, null); // left by earlier versions
 
 const isMap = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 const heroCache = (c) => ({
@@ -304,9 +305,9 @@ const heroCache = (c) => ({
   credits: isMap(c?.credits) ? c.credits : null,
   books: isMap(c?.books) ? c.books : {},
   info: isMap(c?.info) ? c.info : {},
+  profileAt: Number(c?.profileAt) || 0, // when the student ID was last read from Hero
 });
 
-let heroAllowed = readJson(HERO_TAB_KEY) === true;
 const savedHeroLogin = readJson(HERO_KEY);
 const hero = {
   login: savedHeroLogin?.token ? savedHeroLogin : null,
@@ -375,22 +376,35 @@ function ourPrediction(s, g) {
   return { c, total, grade: letterFor(total), next: nextGrade(c, total) };
 }
 
+// Hero's midterm for one of our courses (the first one in this term's
+// gradebook on the phone), or null.
+function heroMidterm(c) {
+  if (!hero.login) return null;
+  for (const sem of hero.cache.semesters) {
+    if (!isOurTerm(sem)) continue;
+    const s = hero.cache.books[sem.id]?.subjects?.find((x) => x.course === c.id);
+    const m = s?.grades.periods.map((p) => p.midterm).find((v) => v !== null);
+    if (typeof m === "number" && m >= 0 && m <= 100) return m;
+  }
+  return null;
+}
+// Our courses whose midterm in Hero isn't the one in the Grades tab: [{ c, m }].
+const newMidterms = (only = COURSES) => only.flatMap((c) => {
+  const m = heroMidterm(c);
+  return m === null || scoresOf(c).values.midterm === m ? [] : [{ c, m }];
+});
+// Puts Hero's midterms in the Grades tab (all of them, or one course's).
+function useHeroMidterms(id) {
+  const found = newMidterms(id ? COURSES.filter((c) => c.id === id) : COURSES);
+  if (!found.length) return;
+  for (const { c, m } of found) scoresOf(c).values.midterm = m;
+  save();
+  haptic.done();
+  render({ animate: false });
+}
+
 // "Game Theory", "Game Theory and Management", "A, B and C".
 const andList = (names) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
-
-// The server says whether this user may see the tab (group admins and testers).
-// The tab shows at once next time; a link to it (?page=hero) waits for the answer.
-let heroWanted = false;
-function setHeroAllowed(r) {
-  const wanted = heroWanted;
-  heroWanted = false;
-  if (typeof r?.hero !== "boolean" || r.hero === heroAllowed) return;
-  heroAllowed = r.hero;
-  writeJson(HERO_TAB_KEY, heroAllowed || null);
-  if (!heroAllowed && nav.tab === "hero") go({ tab: "grades", course: null, subject: null });
-  else if (heroAllowed && wanted && nav.tab === "grades" && !inDetail()) go({ tab: "hero", course: null, subject: null });
-  else renderTabbar();
-}
 
 function paintHero() {
   const box = $("#hero");
@@ -528,13 +542,13 @@ function heroForm() {
 function heroPage() {
   const head = `<header class="page-head"><h1 class="title">Hero</h1>
       <p class="subtitle">Your grades and attendance from Hero</p></header>`;
-  const note = '<p class="note">Testing: only admins see this tab for now.</p>';
   if (!hero.login) {
-    if (hero.form) return head + heroForm() + note;
+    if (hero.form) return head + heroForm();
     return `${head}<section class="card list icons"><button class="row" data-action="hero-open">
         <div class="tile hero">${icon("cap")}</div>
-        <div class="body"><div class="t">Connect Hero</div><div class="s">See your grades and how many absences you have left</div></div>
-        ${chevron}</button></section>${note}`;
+        <div class="body"><div class="t">Connect Hero</div><div class="s">See your grades, GPA and how many absences you have left</div></div>
+        ${chevron}</button></section>
+      <p class="note">Your password goes straight from this phone to Hero and isn't saved. Your grades stay on this phone. Only your student ID is filled in from Hero (if you haven't typed one), to find your exam rooms.</p>`;
   }
   const sem = heroSemester();
   const now = currentSemester(hero.cache.semesters);
@@ -580,7 +594,7 @@ function heroPage() {
     <div class="hero-links">
       <button class="link-btn" data-action="hero-layout"${busy ? " disabled" : ""}>${hero.copied ? "Layout copied ✓" : "Copy data layout"}</button>
       <button class="link-btn danger" data-action="hero-disconnect">Disconnect</button>
-    </div>${layout}${note}`;
+    </div>${layout}`;
 }
 
 function renderHero() {
@@ -989,7 +1003,9 @@ function examCard(g, columns, pf = false) {
 // then Hero's own numbers, as Hero has them.
 function ourCourseCards(ours, g, credits) {
   const { c } = ours;
-  const edit = (label) => `<button class="link-btn" data-course="${c.id}">${label}</button>`;
+  const pull = newMidterms([c]).map(({ m }) =>
+    `<button class="link-btn" data-action="use-midterm" data-id="${c.id}">Use Hero's midterm, ${fmt(m)}, in the Grades tab</button>`).join("");
+  const edit = (label) => `${pull}<button class="link-btn" data-course="${c.id}">${label}</button>`;
   const head = `<h2 class="section-head">Predicted grade${credits ? `<span class="aside">${pluralize(credits, "credit")}</span>` : ""}</h2>`;
   const grade = ours.total === null
     ? `<section class="card hgrade"><p class="hero-none">Add your scores in the Grades tab to see the grade you're heading for and the final exam score each grade needs.</p>${edit("Add your scores")}</section>`
@@ -1185,7 +1201,43 @@ async function loadHero({ force = false } = {}) {
   } finally {
     paintHero();
   }
+  loadHeroProfile(token);
   loadHeroHistory({ credits: force });
+}
+
+// Reads the student ID from Hero's profile (every HERO_LIST_FRESH) to fill in
+// the one for exam rooms. Not reading it is fine: it can be typed in.
+async function loadHeroProfile(token) {
+  if (hero.loading.has("profile") || !old(hero.cache.profileAt, HERO_LIST_FRESH)) return;
+  hero.loading.add("profile");
+  try {
+    const { profile, raw } = await heroProfile(token);
+    if (hero.login?.token !== token) return;
+    hero.raw = { ...hero.raw, profile: raw };
+    hero.cache.profileAt = Date.now();
+    saveHeroCache();
+    adoptHeroProfile(profile);
+  } catch (e) {
+    if (hero.login?.token !== token) return;
+    if (e.raw) hero.raw = { ...hero.raw, ...e.raw };
+    if (!(e instanceof HeroError)) console.error(e);
+    else if (e.kind !== "network") { // tried again with the lists, not on every visit
+      hero.cache.profileAt = Date.now();
+      saveHeroCache();
+    }
+  } finally {
+    hero.loading.delete("profile");
+  }
+}
+
+// Fills in the student ID from Hero when none is saved. Only once per ID: if
+// the student clears it or types another one, that's kept.
+function adoptHeroProfile({ sid }) {
+  if (!sid || state.sid || state.heroSid === sid) return;
+  state.sid = sid;
+  state.heroSid = sid;
+  save();
+  refreshData();
 }
 
 // Reads the pages of these courses that aren't on the phone yet (see infoOf),
@@ -1553,9 +1605,8 @@ const TABS = [
   ["deadlines", "Deadlines", "calendar"],
   ["materials", "Materials", "book"],
 ];
-// The Hero tab shows only for those the server allows (see setHeroAllowed).
 const HERO_TAB = ["hero", "Hero", "gradebook"];
-const tabs = () => (heroAllowed ? [...TABS, HERO_TAB] : TABS);
+const tabs = () => [...TABS, HERO_TAB];
 const nav = { tab: "grades", course: null, subject: null }; // subject: a Hero course ("<semester id>:<name>")
 // A course page (ours, or a Hero course): no tab bar, and a back button.
 function inDetail(n = nav) {
@@ -1582,10 +1633,6 @@ function go(next) {
 
 function render({ animate = true } = {}) {
   renderId++;
-  if (nav.tab === "hero" && !heroAllowed) {
-    nav.tab = "grades";
-    heroWanted = true;
-  }
   const course = COURSES.find((c) => c.id === nav.course);
   const subject = nav.tab === "hero" && nav.subject ? findHeroSubject(nav.subject) : null;
   if (!subject) nav.subject = null;
@@ -1642,6 +1689,7 @@ document.addEventListener("click", (e) => {
   }
   const action = e.target.closest("[data-action]")?.dataset.action;
   if (action === "back") back();
+  if (action === "use-midterm") useHeroMidterms(e.target.closest("[data-action]").dataset.id);
   if (action === "home") attempt(() => tg.addToHomeScreen());
   if (action === "recheck") {
     haptic.tap();
@@ -1695,6 +1743,17 @@ function courseRow(c, totals) {
       ${chevron}</button>`;
 }
 
+// On the Grades tab: one tap puts the midterms Hero has in.
+function midtermsRow() {
+  const found = newMidterms();
+  if (!found.length) return "";
+  const list = found.map(({ c, m }) => `${c.short} ${fmt(m)}`).join(" · ");
+  return `<section class="card list icons"><button class="row" data-action="use-midterm">
+      <div class="tile hero">${icon("cap")}</div>
+      <div class="body"><div class="t">Use your ${found.length === 1 ? "midterm" : "midterms"} from Hero</div><div class="s">${esc(list)}</div></div>
+      <span class="val">Use</span></button></section>`;
+}
+
 function renderGrades() {
   const name = inTg ? tg.initDataUnsafe?.user?.first_name : null;
   const totals = {};
@@ -1725,6 +1784,7 @@ function renderGrades() {
     ${summary}
     <h2 class="section-head">Courses${g === null ? "" : '<span class="aside">Next grade</span>'}</h2>
     <section class="card list badges">${rows}</section>
+    ${midtermsRow()}
     <p class="note">Not graded yet counts as ${state.ungraded ? "full marks" : "zero"}. You can change this in any course.</p>
     <div id="soon"></div>
     <div id="home-screen">${homeScreenRow()}</div>
@@ -1811,7 +1871,7 @@ function meSection(r) {
   const who = [state.sid ? `ID ${state.sid}` : "", state.group ? `Group ${state.group}` : ""].filter(Boolean).join(" · ");
   const bar = `<section class="card list icons"><button class="row" data-action="edit-me">
       <div class="tile idc">${icon("idcard")}</div>
-      <div class="body"><div class="t">${esc(who)}</div><div class="s">Saved on this phone</div></div>
+      <div class="body"><div class="t">${esc(who)}</div><div class="s">${state.sid && state.sid === state.heroSid ? "From Hero · saved on this phone" : "Saved on this phone"}</div></div>
       <span class="val">Change</span></button></section>`;
 
   // No sheet linked yet: the ID waits on the phone until one is.
@@ -1860,7 +1920,7 @@ function meForm(r) {
           <option value="">${byId ? "Group (optional)" : "Choose your group"}</option>${options}</select>` : ""}
         <button class="btn" type="submit">Save</button>
       </form>
-      <p class="me-note" id="me-note">Saved on this phone, and sent only to look up your rows.</p>
+      <p class="me-note" id="me-note">Saved on this phone, and sent only to look up your rows.${byId && !hero.login ? " Connect Hero on the Hero tab and it's filled in for you." : ""}</p>
       ${editingMe ? '<button class="link-btn" data-action="cancel-me">Cancel</button>' : ""}
     </section>`;
 }
@@ -1971,6 +2031,8 @@ function renderCourse(c) {
 
     <h2 class="section-head">Your scores<button data-action="clear">Clear</button></h2>
     <section class="card">
+      ${newMidterms([c]).map(({ m }) => `<button class="hero-pull" data-action="use-midterm" data-id="${c.id}">
+        <span>Hero has your midterm: <b>${fmt(m)}</b></span><span class="val">Use it</span></button>`).join("")}
       ${c.parts.map((p) => partField(p, s)).join("")}
       <div class="setting"><span>Not graded yet counts as</span>
         <span class="seg" role="group" aria-label="Not graded yet counts as">
@@ -2182,5 +2244,4 @@ if (device) restoreFromDevice();
 loadData().then((r) => {
   soonCount = dueSoon(r).length;
   if (soonCount) renderTabbar();
-  setHeroAllowed(r);
 });

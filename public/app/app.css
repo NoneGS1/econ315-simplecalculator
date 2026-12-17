@@ -190,6 +190,11 @@ button { font: inherit; color: inherit; }
 
 .field { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 0; }
 .field + .field, .field + .group, .group + .field, .group + .group { border-top: .5px solid var(--sep); }
+/* Hero's midterm, one tap to use it */
+.hero-pull { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; margin: 4px 0 8px;
+  padding: 10px 12px; border: 0; border-radius: 10px; background: rgb(128 128 128 / .12); background: color-mix(in srgb, var(--link) 12%, transparent);
+  color: var(--text); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+.hero-pull .val { color: var(--link); font-weight: 600; white-space: nowrap; }
 .field label, .group .head { display: flex; align-items: baseline; gap: 8px; font-weight: 500; min-width: 0; }
 .w { flex: none; color: var(--hint); font-size: 12.5px; font-weight: 500; }
 .group { padding: 9px 0 10px; }
@@ -424,6 +429,7 @@ button { font: inherit; color: inherit; }
 .nchip.off span, .nchip.off b { color: var(--hint); opacity: .8; }
 .adm { margin: 0 2px 12px; font-size: 14px; font-weight: 600; }
 .hgrade .res-top + .link-btn, .hgrade .hero-none + .link-btn { display: block; margin-top: 12px; }
+.hgrade .link-btn + .link-btn { display: block; margin-top: 10px; }
 .adm.ok { color: var(--g-a); }
 .adm.bad { color: var(--g-f); }
 

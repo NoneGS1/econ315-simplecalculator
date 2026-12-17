@@ -12,8 +12,6 @@
 //   cron           Every 15 minutes: sends deadline reminders.
 //
 // Secret: BOT_TOKEN (from @BotFather). Variable: TIMEZONE (wrangler.toml).
-// Optional secret: HERO_TESTERS, Telegram user IDs that see the Hero beta in the
-// app besides group admins (kept out of the public repo).
 
 import { InputError } from "../public/calc.js";
 import { ADMIN_COMMANDS, COMMANDS, handleUpdate, makeApi, registerCommands, registerMenuButton, registerProfile } from "./bot.js";
@@ -21,7 +19,7 @@ import { reminderMessage } from "./deadlines.js";
 import { recheckSheets } from "./rooms.js";
 import { hashText, normGroup } from "./sheets.js";
 import { DeadlineStore } from "./store.js";
-import { appDataForUser, testersFrom, validateInitData } from "./webapp.js";
+import { appDataForUser, validateInitData } from "./webapp.js";
 
 let cachedUsername;
 const botUsername = async (api) => (cachedUsername ??= (await api("getMe")).username);
@@ -148,7 +146,6 @@ export default {
         const username = recheck ? await botUsername(api).catch(() => null) : null;
         const data = await appDataForUser(api, store, user.id, {
           ...studentOf(request.headers),
-          testers: testersFrom(env.HERO_TESTERS),
           recheck: recheck ? (sheets) => recheckSheets(sheets, { api, store, tz, username }) : null,
         });
         return Response.json({ tz, ...data }, { headers: { "Cache-Control": "no-store" } });

@@ -6,6 +6,9 @@ Newest first. Each entry links to its pull request.
 ## 2026-12-17
 
 ### Added
+- **Hero for everyone, midterms and your student ID from Hero** ([#23](https://github.com/NoneGS1/econ315-simplecalculator/pull/23)): the Hero tab is out of testing. Everyone in the class groups sees it, and nothing changes for those who don't connect Hero.
+  - **Midterms from Hero**: when Hero has a midterm that isn't in the Grades tab yet, one tap puts it there: **Use your midterms from Hero** on the Grades tab does every course at once, and each course page (and its page in the Hero tab) has its own button. Nothing changes until you tap.
+  - **Your student ID from Hero**: if you haven't added your student ID for exam rooms, connecting Hero fills it in, and the ID card says "From Hero". You can still change it or clear it, and a cleared ID isn't filled in again. Only the ID is taken from Hero's profile, not your name or photo.
 - **Pass/fail courses, and the GPA with this semester** ([#21](https://github.com/NoneGS1/econ315-simplecalculator/pull/21)): in the Hero tab, pass/fail courses such as History of Uzbekistan show **P** or **F** instead of a letter grade, and don't count toward the GPA. Before their exam, they show the exam score needed to pass.
   - The app reads each course's page in Hero once, to see whether it's pass/fail and how many credits it has, and keeps it on your phone.
   - Fall 2026, still going on, now counts each of your courses with the grade the Grades tab predicts, once you've entered your scores there.

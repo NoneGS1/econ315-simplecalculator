@@ -14,6 +14,7 @@
 //   GET  /gradebook/semester-settings?id=…        → which grade columns apply
 //   GET  /subject/my-list                         → every semester's subjects, with credits
 //   GET  /gradebook/subject?subject_id=…&load_id=… → one course's page: final control, credits
+//   GET  /users/current                           → the profile, for the student ID only
 //
 // Hero's final grade is 60% of the admission rating and 40% of the exam, which
 // gives the exam score needed for each grade (examNeeded). A final grade Hero
@@ -511,6 +512,20 @@ export async function heroCredits(token, { fetchFn = fetch } = {}) {
     if (e instanceof HeroError) e.raw = { subjects: raw };
     throw e;
   }
+}
+
+// The student ID from Hero's profile (learner.IDU, shown on Hero as "ID: …"),
+// to fill in the one used for exam rooms. Nothing else is kept from the
+// profile: no names, no photo. null when it isn't a plain number.
+export function readProfile(raw) {
+  const p = obj(raw?.data) ?? obj(raw);
+  const id = clean(String(obj(p?.learner)?.IDU ?? "")).replace(/\s+/g, "");
+  return { sid: /^\d{4,10}$/.test(id) ? id : null };
+}
+
+export async function heroProfile(token, { fetchFn = fetch } = {}) {
+  const raw = await call("/users/current?expand=courseCategories,preferredCategories", { token, fetchFn });
+  return { profile: readProfile(raw), raw };
 }
 
 // ---- data layout ---------------------------------------------------------------
