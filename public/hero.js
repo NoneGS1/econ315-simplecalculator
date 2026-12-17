@@ -16,7 +16,8 @@
 //   GET  /gradebook/subject?subject_id=…&load_id=… → one course's page: final control, credits
 //
 // Hero's final grade is 60% of the admission rating and 40% of the exam, which
-// gives the exam score needed for each grade (examNeeded). The GPA is worked
+// gives the exam score needed for each grade (examNeeded). A final grade Hero
+// shows before the exam doesn't count yet (holdEarlyFinal). The GPA is worked
 // out here from the final grades and credits (gpaOf), on the university's
 // 4.5 scale. Pass/fail courses (isPassFail) get P or F and stay out of it.
 
@@ -316,6 +317,23 @@ export function examNeeded(admission, target) {
   if (!reaches(100)) return null;
   const exam = Math.ceil((target - admission * (1 - EXAM_SHARE)) / EXAM_SHARE - 1e-9);
   return reaches(exam) ? exam : Math.min(100, exam + 1);
+}
+
+// A semester is going on while it's the current one (see currentSemester) or
+// its study dates haven't ended. Exams come after the study dates, so the
+// current semester stays open until the next one starts.
+export function semesterOpen(sem, semesters, now = Date.now()) {
+  if (!sem) return false;
+  return sem.id === currentSemester(semesters, now)?.id || (typeof sem.end === "number" && sem.end > now / 1000);
+}
+
+// Hero can show a final grade before the exam is in. While the semester is
+// going on, a final grade counts only once the exam (or its retake) is in.
+// Until then `final` and `passed` are null, and Hero's number is kept as
+// `early`.
+export function holdEarlyFinal(g, open) {
+  if (!open || g.final === null || g.exam !== null || g.retake !== null) return g;
+  return { ...g, final: null, passed: null, early: g.final };
 }
 
 // The admission rating to work from: Hero's, or until Hero sets it, the

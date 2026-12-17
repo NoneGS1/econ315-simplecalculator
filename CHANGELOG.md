@@ -34,6 +34,14 @@ Newest first. Each entry links to its pull request.
 ### Changed
 - **Collapsible materials** ([#16](https://github.com/NoneGS1/econ315-simplecalculator/pull/16)): the Materials tab shows one card per course with its code and number of links. Tap a course to open or close it. The app remembers which ones you left open.
 
+### Fixed
+- **Hero tab: our courses use their own formulas** ([#22](https://github.com/NoneGS1/econ315-simplecalculator/pull/22)): Hero's ratings and admission ratings don't follow our courses' formulas, so the exam scores the tab showed for them were wrong. Until their final grades are in, our five courses now go by the Grades tab, which uses each course's formula from its syllabus.
+  - The course list shows the grade the Grades tab predicts, and the final exam score the next grade needs. A course without scores there asks you to add them.
+  - Each course's page shows the predicted grade, with **Edit your scores** (back returns to the page), and the final exam score each grade needs. Hero's own numbers are listed below them, but not used.
+  - Hero sometimes shows a final grade before the exam. It now counts only once the exam is in, in the list, on the course's page and in the GPA so far. The tab says which courses Hero does this for.
+  - The GPA so far counts our courses with the Grades tab's prediction, and leaves out those without scores there instead of guessing from Hero's ratings.
+  - Other subjects, such as languages, still go by Hero's admission rating and its 60/40 rule.
+
 ## 2026-12-16
 
 ### Added

@@ -423,6 +423,7 @@ button { font: inherit; color: inherit; }
 .nchip.off { background: var(--track); }
 .nchip.off span, .nchip.off b { color: var(--hint); opacity: .8; }
 .adm { margin: 0 2px 12px; font-size: 14px; font-weight: 600; }
+.hgrade .res-top + .link-btn, .hgrade .hero-none + .link-btn { display: block; margin-top: 12px; }
 .adm.ok { color: var(--g-a); }
 .adm.bad { color: var(--g-f); }
 

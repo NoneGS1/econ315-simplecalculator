@@ -7,7 +7,8 @@ import { PASS, fmt } from "/calc.js";
 import { COURSES, GRADES, TERM, courseFor, courseTotal, finalNeeded, gpa, letterFor } from "/courses.js";
 import {
   ATTENDANCE, HeroError, admissionOf, creditLookup, currentSemester, dataLayout, examNeeded, gpaMark, gpaOf, heroCredits,
-  heroGradebook, heroLogin, heroSemesters, heroSubjectInfo, isPassFail, passNeeded, passedOf, termOf,
+  heroGradebook, heroLogin, heroSemesters, heroSubjectInfo, holdEarlyFinal, isPassFail, passNeeded, passedOf, semesterOpen,
+  termOf,
 } from "/hero.js";
 
 // ---- Telegram ---------------------------------------------------------------
@@ -357,6 +358,26 @@ function creditsFinder() {
 // The letter of a final grade, or P or F for a pass/fail course; null before it's in.
 const finalMark = (g, pf) => (g.final === null ? null : pf ? (passedOf(g) ? "P" : "F") : gradeLetter(g.final)?.letter ?? null);
 
+// A course's grades as they count: while its semester is going on, a final
+// grade that Hero shows before the exam is in is only `early` (holdEarlyFinal).
+const gradesOf = (s, sem) => holdEarlyFinal(s.grades, semesterOpen(sem, hero.cache.semesters));
+
+// One of our courses (in the term they're for) without its final grade.
+// Hero's ratings don't follow the course's formula, so it goes by the Grades
+// tab instead: the scores there and the course's formula. `total` is null
+// until there are scores; `next` is the grade above with the final exam score
+// it needs (nextGrade, null at the top grade).
+function ourPrediction(s, g) {
+  const c = s.course ? courseById(s.course) : null;
+  if (!c || g.final !== null) return null;
+  if (!hasScores(c)) return { c, total: null };
+  const total = totalOf(c);
+  return { c, total, grade: letterFor(total), next: nextGrade(c, total) };
+}
+
+// "Game Theory", "Game Theory and Management", "A, B and C".
+const andList = (names) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
+
 // The server says whether this user may see the tab (group admins and testers).
 // The tab shows at once next time; a link to it (?page=hero) waits for the answer.
 let heroWanted = false;
@@ -452,21 +473,37 @@ function nextNeed(g, pf = false) {
 
 const subjectKey = (sem, s) => `${sem.id}:${s.name}`;
 
-// One course in the list; tap it to open its page.
-function subjectRow(s, sem, columns) {
-  const c = s.course ? courseById(s.course) : null;
+// What a course's row says: its badge (a letter, or P or F; null for none),
+// a line about its grade, and the grade above with the exam score it needs
+// ({ label, need }, { top: true } at the top grade, or null). Our courses
+// without a final grade go by the Grades tab (ourPrediction); the rest by Hero.
+function summary(s, sem, columns) {
+  const g = gradesOf(s, sem);
+  const ours = ourPrediction(s, g);
+  if (ours?.total === null) return { g, ours, mark: null, text: "Add your scores in the Grades tab", next: null };
+  if (ours) {
+    const n = ours.next;
+    return { g, ours, mark: ours.grade.letter, text: `Predicted ${fmt(ours.total)}`, next: n ? { label: n.next.letter, need: n.need } : { top: true } };
+  }
   const pf = passFail(s);
-  const head = headline(s.grades, columns, pf);
-  const lead = head.mark ? badge(head.mark) : `<div class="badge emoji" aria-hidden="true">${c ? c.emoji : "📘"}</div>`;
-  const n = nextNeed(s.grades, pf);
+  const head = headline(g, columns, pf);
+  return { g, ours, mark: head.mark ?? null, text: head.text, next: nextNeed(g, pf) };
+}
+
+// One course in the list; tap it to open its page.
+function subjectRow(s, sem, columns, sum = summary(s, sem, columns)) {
+  const c = s.course ? courseById(s.course) : null;
+  const lead = sum.mark ? badge(sum.mark) : `<div class="badge emoji" aria-hidden="true">${c ? c.emoji : "📘"}</div>`;
+  const n = sum.next;
   const next = !n ? ""
-    : `<div class="next">${n.need === null ? `<small>${n.label}</small><span class="muted">out of reach</span>`
-      : n.need === 0 ? `<small>${n.label}</small><span class="muted">any score</span>`
-        : `<small>${n.label} needs</small><b>${n.need}</b>`}</div>`;
-  const absences = absenceLine(s, s.grades.final !== null);
+    : `<div class="next">${n.top ? '<span class="muted">Top grade</span>'
+      : n.need === null ? `<small>${n.label}</small><span class="muted">out of reach</span>`
+        : n.need === 0 ? `<small>${n.label}</small><span class="muted">any score</span>`
+          : `<small>${n.label} needs</small><b>${fmt(n.need)}</b>`}</div>`;
+  const absences = absenceLine(s, sum.g.final !== null);
   return `<button class="row course" data-subject="${esc(subjectKey(sem, s))}">
       ${lead}
-      <div class="body"><div class="t">${esc(c ? c.short : s.name)}</div><div class="s">${esc(head.text)}</div>${absences ? `<div class="s">${absences}</div>` : ""}</div>
+      <div class="body"><div class="t">${esc(c ? c.short : s.name)}</div><div class="s">${esc(sum.text)}</div>${absences ? `<div class="s">${absences}</div>` : ""}</div>
       ${next}${chevron}</button>`;
 }
 
@@ -512,11 +549,21 @@ function heroPage() {
     // In our term, our courses first, then the rest (languages and the like).
     const mine = isOurTerm(sem) ? book.subjects.filter((s) => s.course) : [];
     const rest = book.subjects.filter((s) => !mine.includes(s));
+    const sums = new Map(book.subjects.map((s) => [s, summary(s, sem, book.columns)]));
     const group = (title, list) => (list.length
-      ? `<h2 class="section-head">${title}${list.some((s) => nextNeed(s.grades, passFail(s))) ? '<span class="aside">Next grade</span>' : ""}</h2>
-        <section class="card list badges hsubjects">${list.map((s) => subjectRow(s, sem, book.columns)).join("")}</section>`
+      ? `<h2 class="section-head">${title}${list.some((s) => sums.get(s).next) ? '<span class="aside">Next grade</span>' : ""}</h2>
+        <section class="card list badges hsubjects">${list.map((s) => subjectRow(s, sem, book.columns, sums.get(s))).join("")}</section>`
       : "");
     body = mine.length ? group("Your courses", mine) + group("Other subjects", rest) : group("Courses", rest);
+    // Why the numbers here aren't Hero's.
+    const name = (s) => (s.course ? courseById(s.course).short : s.name);
+    const early = book.subjects.filter((s) => sums.get(s).g.early !== undefined).map(name);
+    const notes = [
+      mine.some((s) => sums.get(s).ours) ? "Your courses go by the Grades tab until their final grades are in: Hero's ratings don't follow the courses' formulas." : "",
+      early.length === 1 ? `Hero shows a final grade for ${early[0]} before the exam, so it doesn't count until the exam is in.`
+        : early.length ? `Hero shows final grades for ${andList(early)} before their exams, so they don't count until the exams are in.` : "",
+    ].filter(Boolean).join(" ");
+    if (notes) body += `<p class="note">${esc(notes)}</p>`;
   }
   else if (book) body = `<p class="note flat">Hero has no courses in your ${esc(semName(sem))} gradebook.</p>`;
   else if (busy) body = skeleton;
@@ -552,8 +599,10 @@ function predicted(s) {
 }
 
 // The mark a course counts with while its semester is going on: its final
-// grade, else what the Grades tab predicts, else Hero's estimate (gpaMark).
-const markSoFar = (s) => s.grades.final ?? predicted(s) ?? gpaMark(s.grades, true);
+// grade; else for our courses, what the Grades tab predicts (without scores
+// there, they don't count: Hero's ratings don't follow their formulas); else
+// Hero's estimate (gpaMark).
+const markSoFar = (s) => s.grades.final ?? (s.course ? predicted(s) : gpaMark(s.grades, true));
 
 // GPA by semester, oldest first, without pass/fail courses. Semesters that are
 // over count their final grades; the current one (or one still going) counts
@@ -561,22 +610,27 @@ const markSoFar = (s) => s.grades.final ?? predicted(s) ?? gpaMark(s.grades, tru
 // semesters that are over, together; `withNow`: with those going on as well.
 function heroGpa() {
   const creditsOf = creditsFinder();
-  const now = currentSemester(hero.cache.semesters);
-  const t = Date.now() / 1000;
   const points = [];
   const done = [];
   const going = new Set();
   for (const sem of [...hero.cache.semesters].reverse()) {
     const all = hero.cache.books[sem.id]?.subjects;
     if (!all?.length) continue;
-    const subjects = all.filter((s) => !passFail(s));
+    // Final grades Hero shows before the exam don't count (gradesOf).
+    const subjects = all.filter((s) => !passFail(s)).map((s) => ({ ...s, grades: gradesOf(s, sem) }));
     const finals = subjects.filter((s) => s.grades.final !== null).length;
-    const open = sem.id === now?.id || (sem.end !== null && sem.end > t);
-    const soFar = open && finals < subjects.length;
+    const soFar = semesterOpen(sem, hero.cache.semesters) && finals < subjects.length;
     const g = gpaOf(subjects, creditsOf, soFar ? { markOf: markSoFar } : {});
     if (!g) continue;
-    const predictions = soFar ? subjects.filter((s) => s.grades.final === null && predicted(s) !== null).length : 0;
-    points.push({ ...g, sem, soFar, finals, total: subjects.length, passFails: all.length - subjects.length, predictions });
+    // What the courses without a final grade count with (see soFarNote).
+    const open = soFar ? subjects.filter((s) => s.grades.final === null) : [];
+    const ours = open.filter((s) => s.course);
+    points.push({
+      ...g, sem, soFar, finals, total: subjects.length, passFails: all.length - subjects.length,
+      predictions: ours.filter((s) => predicted(s) !== null).length,
+      estimates: open.filter((s) => !s.course && gpaMark(s.grades, true) !== null).length,
+      unscored: ours.filter((s) => predicted(s) === null).map((s) => courseById(s.course).short),
+    });
     if (soFar) subjects.forEach((s) => going.add(s));
     else done.push(...subjects);
   }
@@ -615,16 +669,19 @@ function semGpaTag(sem) {
   return p ? `${p.soFar ? "So far" : "GPA"} <b>${gpaText(p.gpa)}</b>` : "";
 }
 
-// Why the semester going on now is an estimate, and what it's made of.
+// Why the semester going on now is an estimate, and what it's made of: what
+// the Grades tab predicts for our courses, Hero's admission ratings for the
+// other subjects. Our courses without scores in the Grades tab don't count.
 function soFarNote(p) {
-  const name = semName(p.sem);
-  const open = p.total - p.finals; // courses without a final grade
-  if (p.predictions === open) return `${name} is an estimate until its final grades are in, from what the Grades tab predicts.`;
-  if (p.predictions) {
-    return `${name} is an estimate until its final grades are in: courses with your scores in the Grades tab count with what it predicts, the others as if each exam goes as well as your admission rating.`;
-  }
-  const unscored = isOurTerm(p.sem) && hero.cache.books[p.sem.id]?.subjects?.some((s) => s.course && s.grades.final === null);
-  return `${name} is an estimate until its final grades are in: each exam is taken to go as well as your admission rating.${unscored ? " Add your scores in the Grades tab to use its predictions instead." : ""}`;
+  const how = p.predictions && p.estimates
+    ? ": your courses count with what the Grades tab predicts, other subjects as if each exam goes as well as your admission rating."
+    : p.predictions ? ", from what the Grades tab predicts."
+      : p.estimates ? ": each exam is taken to go as well as your admission rating."
+        : ".";
+  const add = p.unscored.length
+    ? ` Add your scores for ${andList(p.unscored)} in the Grades tab to count ${p.unscored.length === 1 ? "it" : "them"} too.`
+    : "";
+  return `${semName(p.sem)} is an estimate until its final grades are in${how}${add}`;
 }
 
 // The overall GPA, a chart of the GPA by semester, and every semester (the
@@ -888,13 +945,30 @@ function equation(g, pf = false) {
 // Hero's other columns, those with a mark: the average of the lesson marks,
 // self-study, the midterm and the rating of each rating period.
 const COLUMNS = [["average", "Average"], ["selfStudy", "Self-study"], ["midterm", "Midterm"], ["rating", "Rating"]];
-function breakdown(g) {
+function periodRows(g) {
   const many = g.periods.length > 1;
-  const rows = g.periods.flatMap((p, i) => COLUMNS.filter(([key]) => p[key] !== null)
+  return g.periods.flatMap((p, i) => COLUMNS.filter(([key]) => p[key] !== null)
     .map(([key, label]) => [many ? `${label}, period ${i + 1}` : label, p[key]]));
-  if (g.retake !== null && g.exam !== null) rows.push(["Exam, first try", g.exam]);
-  return rows.length ? `<div class="kv">${rows.map(([k, v]) => `<div><span>${esc(k)}</span><b>${fmt(v)}</b></div>`).join("")}</div>` : "";
 }
+const kvList = (rows) => (rows.length ? `<div class="kv">${rows.map(([k, v]) => `<div><span>${esc(k)}</span><b>${fmt(v)}</b></div>`).join("")}</div>` : "");
+function breakdown(g) {
+  const rows = periodRows(g);
+  if (g.retake !== null && g.exam !== null) rows.push(["Exam, first try", g.exam]);
+  return kvList(rows);
+}
+
+// A grade and the exam score it needs: ✓ when any score will do, ✕ when even
+// 100 won't.
+function needChip(label, need, fam = family(label)) {
+  const [value, cls, says] = need === null ? ["✕", " off", "out of reach"]
+    : need === 0 ? ["✓", " ok", "any score"] : [fmt(need), "", `${fmt(need)} or more`];
+  return `<div class="nchip g-${fam}${cls}" role="listitem" aria-label="${label}: ${says}"><span>${label}</span><b>${value}</b></div>`;
+}
+
+// Whether Hero lets the student take the exam (once it has set the admission rating).
+const admittedLine = (g) => (g.admission === null || g.admitted === null ? ""
+  : g.admitted ? '<p class="adm ok">✓ Admitted to the exam</p>'
+    : '<p class="adm bad">Hero shows you as not admitted to this exam.</p>');
 
 // Before the exam: the lowest exam score for each grade (for a pass/fail
 // course, to pass).
@@ -902,20 +976,44 @@ function examCard(g, columns, pf = false) {
   if (g.exam !== null || g.retake !== null || g.final !== null) return "";
   const basis = admissionOf(g, columns);
   if (!basis) return "";
-  const chip = (label, need) => {
-    const [value, cls, says] = need === null ? ["✕", " off", "out of reach"]
-      : need === 0 ? ["✓", " ok", "any score"] : [need, "", `${need} or more`];
-    return `<div class="nchip g-${pf ? "a" : family(label)}${cls}" role="listitem" aria-label="${label}: ${says}"><span>${label}</span><b>${value}</b></div>`;
-  };
-  const chips = pf ? chip("Pass", passNeeded(basis.value))
-    : GRADES.filter((x) => x.letter !== "F").map((x) => chip(x.letter, examNeeded(basis.value, x.min))).join("");
-  const admitted = basis.estimated || g.admitted === null ? ""
-    : g.admitted ? '<p class="adm ok">✓ Admitted to the exam</p>'
-      : '<p class="adm bad">Hero shows you as not admitted to this exam.</p>';
+  const chips = pf ? needChip("Pass", passNeeded(basis.value), "a")
+    : GRADES.filter((x) => x.letter !== "F").map((x) => needChip(x.letter, examNeeded(basis.value, x.min))).join("");
   const from = basis.estimated ? `Hero hasn't set your admission rating yet, so this uses your rating so far, ${fmt(basis.value)}. ` : "";
   return `<h2 class="section-head">Exam needed<span class="aside">${pf ? "To pass" : "For each grade"}</span></h2>
-    <section class="card">${admitted}<div class="needs-grid${pf ? " one" : ""}" role="list">${chips}</div></section>
+    <section class="card">${admittedLine(g)}<div class="needs-grid${pf ? " one" : ""}" role="list">${chips}</div></section>
     <p class="note">${esc(from)}Final grade = 60% admission rating + 40% exam. ✓: any score will do. ✕: out of reach, even with 100.</p>`;
+}
+
+// One of our courses before its final grade (see ourPrediction): the grade
+// the Grades tab predicts and the final exam score each grade needs there,
+// then Hero's own numbers, as Hero has them.
+function ourCourseCards(ours, g, credits) {
+  const { c } = ours;
+  const edit = (label) => `<button class="link-btn" data-course="${c.id}">${label}</button>`;
+  const head = `<h2 class="section-head">Predicted grade${credits ? `<span class="aside">${pluralize(credits, "credit")}</span>` : ""}</h2>`;
+  const grade = ours.total === null
+    ? `<section class="card hgrade"><p class="hero-none">Add your scores in the Grades tab to see the grade you're heading for and the final exam score each grade needs.</p>${edit("Add your scores")}</section>`
+    : `<section class="card hgrade">
+        <div class="res-top">${badge(ours.grade.letter, "xl")}
+          <div><div class="res-total"><b>${fmt(ours.total)}</b> <span>/ 100</span></div>
+            <div class="res-line">With <b>${fmt(scoresOf(c).final)}</b> on the final</div>
+            <div class="res-line"><b>${points(ours.grade.points)}</b> grade points</div></div>
+        </div>${edit("Edit your scores")}</section>`;
+  const needs = ours.total === null ? "" : `<h2 class="section-head">Final exam needed<span class="aside">For each grade</span></h2>
+    <section class="card">${admittedLine(g)}<div class="needs-grid" role="list">${GRADES.filter((x) => x.letter !== "F")
+      .map((x) => needChip(x.letter, neededFor(c, x.min))).join("")}</div></section>
+    <p class="note">From your scores in the Grades tab and the course's formula. ✓: any score will do. ✕: out of reach, even with 100.</p>`;
+  const rows = [
+    ...periodRows(g),
+    ["Admission rating", g.admission],
+    ["Exam", g.exam],
+    ["Retake", g.retake],
+    ["Final grade, before the exam", g.early ?? null],
+  ].filter(([, v]) => v !== null);
+  const inHero = !rows.length ? "" : `<h2 class="section-head">In Hero</h2>
+    <section class="card hgrade">${needs ? "" : admittedLine(g)}${kvList(rows)}</section>
+    <p class="note">Hero works out its ratings its own way, not with this course's formula, so they aren't used here.${g.early === undefined ? "" : " Its final grade counts once the exam is in."}</p>`;
+  return head + grade + needs + inHero;
 }
 
 const MISSED = {
@@ -1000,24 +1098,41 @@ function marksCard(s) {
     <section class="card list hlist">${marked.length ? rowsWithMore(marked.map(markRow), 5) : '<p class="hero-none">No marks in Hero yet.</p>'}</section>`;
 }
 
+// A course from Hero: its grade (for our courses before their final grade,
+// the Grades tab's prediction instead), the exam score each grade needs, its
+// attendance and its marks.
 function renderHeroSubject({ sem, book, s }) {
   const c = s.course ? courseById(s.course) : null;
-  const g = s.grades;
+  const g = gradesOf(s, sem);
+  const ours = ourPrediction(s, g);
   const pf = passFail(s);
-  const mark = finalMark(g, pf);
-  const grade = equation(g, pf) + breakdown(g);
   const credits = creditsFinder()(s);
-  const about = [pf ? "Pass/fail" : null, credits ? pluralize(credits, "credit") : null].filter(Boolean).join(" · ");
+  let pill = "";
+  let cards;
+  if (ours) {
+    if (ours.total !== null) pill = `<span class="pill g-${family(ours.grade.letter)}"><b>${ours.grade.letter}</b>${fmt(ours.total)}</span>`;
+    cards = ourCourseCards(ours, g, credits);
+  } else {
+    const mark = finalMark(g, pf);
+    if (mark) pill = `<span class="pill g-${family(mark)}"><b>${mark}</b>${fmt(g.final)}</span>`;
+    const grade = equation(g, pf) + breakdown(g);
+    const about = [pf ? "Pass/fail" : null, credits ? pluralize(credits, "credit") : null].filter(Boolean).join(" · ");
+    const notes = [
+      g.early === undefined ? "" : `Hero shows a final grade of ${fmt(g.early)} before the exam. It counts once the exam is in.`,
+      pf ? `A pass/fail course: a final grade of ${PASS} or more passes. It shows P or F and doesn't count toward your GPA.` : "",
+    ].filter(Boolean).join(" ");
+    cards = `<h2 class="section-head">Grade${about ? `<span class="aside">${esc(about)}</span>` : ""}</h2>
+      <section class="card hgrade">${grade || '<p class="hero-none">No grades in Hero yet.</p>'}</section>
+      ${notes ? `<p class="note">${esc(notes)}</p>` : ""}
+      ${examCard(g, book.columns, pf)}`;
+  }
   view.innerHTML = `
     <header class="topbar" id="topbar">
       ${inTg ? "" : `<button class="back" data-action="back" aria-label="Back">${icon("back")}</button>`}
       <div class="name"><b>${esc(c ? `${c.emoji} ${c.short}` : s.name)}</b><small>${esc([semName(sem), c?.code].filter(Boolean).join(" · "))}</small></div>
-      ${mark ? `<span class="pill g-${family(mark)}"><b>${mark}</b>${fmt(g.final)}</span>` : ""}
+      ${pill}
     </header>
-    <h2 class="section-head">Grade${about ? `<span class="aside">${esc(about)}</span>` : ""}</h2>
-    <section class="card hgrade">${grade || '<p class="hero-none">No grades in Hero yet.</p>'}</section>
-    ${pf ? `<p class="note">A pass/fail course: a final grade of ${PASS} or more passes. It shows P or F and doesn't count toward your GPA.</p>` : ""}
-    ${examCard(g, book.columns, pf)}
+    ${cards}
     ${attendanceCard(s)}
     ${marksCard(s)}
     <p class="foot">From Hero ${ago(book.at)}</p>`;
@@ -1449,6 +1564,10 @@ function inDetail(n = nav) {
 const scrollMemory = {};
 let soonCount = 0;
 
+// Back to the list; from one of our courses opened on a Hero course's page
+// ("Edit your scores"), back to that page.
+const back = () => go(nav.course && nav.subject ? { course: null } : { course: null, subject: null });
+
 function go(next) {
   const from = { ...nav };
   if (!inDetail(from)) scrollMemory[from.tab] = scrollY;
@@ -1522,7 +1641,7 @@ document.addEventListener("click", (e) => {
     return void attempt(() => (a.href.startsWith("https://t.me/") ? tg.openTelegramLink(a.href) : tg.openLink(a.href)));
   }
   const action = e.target.closest("[data-action]")?.dataset.action;
-  if (action === "back") go({ course: null, subject: null });
+  if (action === "back") back();
   if (action === "home") attempt(() => tg.addToHomeScreen());
   if (action === "recheck") {
     haptic.tap();
@@ -2046,7 +2165,7 @@ if (inTg) {
   if (can("6.1")) {
     attempt(() => tg.setHeaderColor("secondary_bg_color"));
     attempt(() => tg.setBackgroundColor("secondary_bg_color"));
-    attempt(() => tg.BackButton.onClick(() => go({ course: null, subject: null })));
+    attempt(() => tg.BackButton.onClick(back));
   }
   attempt(() => tg.onEvent("themeChanged", () => {
     document.documentElement.dataset.scheme = tg.colorScheme === "dark" ? "dark" : "light";
