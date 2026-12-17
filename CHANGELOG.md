@@ -6,6 +6,11 @@ Newest first. Each entry links to its pull request.
 ## 2026-12-17
 
 ### Added
+- **Pass/fail courses, and the GPA with this semester** ([#21](https://github.com/NoneGS1/econ315-simplecalculator/pull/21)): in the Hero tab, pass/fail courses such as History of Uzbekistan show **P** or **F** instead of a letter grade, and don't count toward the GPA. Before their exam, they show the exam score needed to pass.
+  - The app reads each course's page in Hero once, to see whether it's pass/fail and how many credits it has, and keeps it on your phone.
+  - Fall 2026, still going on, now counts each of your courses with the grade the Grades tab predicts, once you've entered your scores there.
+  - Every semester is listed under the GPA chart, without opening **Show N semesters** first. The overall GPA also shows what it is with Fall 2026 so far.
+  - Like before, only group admins and a few testers see the Hero tab.
 - **GPA from Hero, in testing** ([#20](https://github.com/NoneGS1/econ315-simplecalculator/pull/20)): the Hero tab now shows your GPA and how it has changed from semester to semester. Hero doesn't send a GPA, so the app works it out from your final grades and the credits in Hero, on the university's 4.5 scale.
   - **Overall GPA** of the semesters that are over, at the top.
   - A **chart of your GPA by semester**. Tap a point to see that semester's GPA, credits and courses. The semester going on now shows a GPA **so far**, an estimate until its final grades are in.

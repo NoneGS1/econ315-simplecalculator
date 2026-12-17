@@ -6,8 +6,8 @@ import assert from "node:assert/strict";
 
 import {
   HERO_API, HeroError, admissionOf, columnsOf, creditLookup, currentSemester, dataLayout, examNeeded, finalFrom, gpaMark,
-  gpaOf, gradePoints, heroCredits, heroGradebook, heroLogin, heroSemesters, nameKey, readCredits, readGradebook,
-  semesterList, termOf,
+  gpaOf, gradePoints, heroCredits, heroGradebook, heroLogin, heroSemesters, heroSubjectInfo, isPassFail, nameKey, passNeeded,
+  passedOf, readCredits, readGradebook, readSubjectInfo, semesterList, termOf,
 } from "../public/hero.js";
 import { GRADES } from "../public/courses.js";
 
@@ -332,6 +332,74 @@ test("readGradebook gives each subject Hero's subject ID", () => {
   ]);
 });
 
+test("readGradebook gives each subject its run this semester (load ID), for its page", () => {
+  const book = {
+    resultSubjects: {
+      61: subject("On the subject", admit(0, 0, 8, 8, { subject_id: 3101 }), {}),
+      62: subject("On the marks", admit(0, 0, 8, 8, { subject_id: 3102 }), { final_grade: { mark: 70, subject_id: 3102, load_id: 502, positive_status: true } }),
+      63: subject("Nowhere", admit(0, 0, 8, 8, { subject_id: 3103 }), { final_grade: { mark: 0, subject_id: 3103, positive_status: false } }),
+    },
+    calendar_ratings: [], load_controls: [], settings: {},
+  };
+  book.resultSubjects[61].subject.load_id = 501;
+  delete book.resultSubjects[62].subject.load_id;
+  delete book.resultSubjects[63].subject.load_id;
+  book.resultSubjects[63].rd = { ...noMark(), load_id: null };
+  assert.deepEqual(readGradebook(book, { ours: false }).map((s) => [s.name, s.id, s.loadId]), [
+    ["Nowhere", 3103, null], ["On the marks", 3102, 502], ["On the subject", 3101, 501],
+  ]);
+});
+
+// /gradebook/subject: a course's page.
+const SUBJECT_PAGE = {
+  finalControls: [{ id: 1, name: "Exam" }],
+  subject: { code: "ECON315", id: 3201, credit_count: 4, ects: 6, practice_hours: 30, laboratory_hours: 0, lecture_hours: 30 },
+  wep: { component: "1", disciplineCycles: { name: "Major" } },
+  admit: "1",
+  settings: { semester_id: 405, limit_absence_no_reason: 8, limit_absence_all: 10, extend_limit_absence: 0 },
+};
+
+test("readSubjectInfo reads a course's final control and credits", () => {
+  assert.deepEqual(readSubjectInfo(SUBJECT_PAGE), { controls: ["Exam"], credits: 6 });
+  // ECTS first, else Hero's credits; names as text; nothing when there's none.
+  assert.deepEqual(readSubjectInfo({ ...SUBJECT_PAGE, subject: { credit_count: "3", ects: 0 }, finalControls: [{ name: "  Pass /  Fail " }, "Credit", { id: 2 }] }),
+    { controls: ["Pass / Fail", "Credit"], credits: 3 });
+  assert.deepEqual(readSubjectInfo({ finalControls: [], subject: {} }), { controls: [], credits: null });
+  assert.deepEqual(readSubjectInfo({}), { controls: [], credits: null });
+  assert.throws(() => readSubjectInfo([SUBJECT_PAGE]), (e) => e.kind === "format");
+  assert.throws(() => readSubjectInfo(null), (e) => e.kind === "format");
+});
+
+test("isPassFail: by the course's final control, and History of Uzbekistan always", () => {
+  assert.equal(isPassFail("History of Uzbekistan"), true);
+  assert.equal(isPassFail("  history of uzbekistan  ", ["Exam"]), true);
+  assert.equal(isPassFail("O‘zbekiston tarixi"), true);
+  assert.equal(isPassFail("История Узбекистана"), true);
+  assert.equal(isPassFail("Physical Education", ["Pass/Fail"]), true);
+  assert.equal(isPassFail("Physical Education", ["Зачёт"]), true);
+  assert.equal(isPassFail("Physical Education", ["Credit"]), true);
+  assert.equal(isPassFail("Calculus 1", ["Exam"]), false);
+  assert.equal(isPassFail("Calculus 1", ["Credit", "Exam"]), false); // graded in the end
+  assert.equal(isPassFail("Calculus 1", ["Differentiated credit"]), false);
+  assert.equal(isPassFail("Calculus 1", ["Дифференцированный зачёт"]), false);
+  assert.equal(isPassFail("Calculus 1", []), false);
+  assert.equal(isPassFail("Calculus 1"), false);
+  assert.equal(isPassFail(null, null), false);
+});
+
+test("passedOf: Hero's verdict, else 40 or more; passNeeded: the exam score to pass", () => {
+  const course = (g) => ({ periods: [], admission: null, admitted: null, exam: null, retake: null, final: null, passed: null, ...g });
+  assert.equal(passedOf(course({ final: 68.4, passed: true })), true);
+  assert.equal(passedOf(course({ final: 52, passed: false })), false); // Hero says not passed
+  assert.equal(passedOf(course({ final: 40 })), true);
+  assert.equal(passedOf(course({ final: 39.6 })), false);
+  assert.equal(passedOf(course({ admission: 70 })), null);
+  assert.equal(passNeeded(50), 25); // 0.6 × 50 + 0.4 × 25 = 40
+  assert.equal(passNeeded(50), examNeeded(50, 40));
+  assert.equal(passNeeded(70), 0); // any score
+  assert.equal(passNeeded(0), 100);
+});
+
 // A course's grades, the way readGradebook gives them.
 const grades = (g = {}) => ({
   periods: [], admission: null, admitted: null, exam: null, retake: null, final: null, passed: null, ...g,
@@ -365,6 +433,10 @@ test("gpaOf: credit-weighted, on the university's 4.5 scale", () => {
   assert.deepEqual(gpaOf(done), { gpa: (4 + 3 + 0) / 3, credits: null, courses: 3, estimated: 0, skipped: 0, weighted: false });
   assert.equal(gpaOf([course(2, { admission: 76 })], creditsOf), null);
   assert.equal(gpaOf([]), null);
+  // markOf gives each course's mark (here 80, a B+, for those without a final grade).
+  assert.deepEqual(gpaOf(open, creditsOf, { markOf: (s) => s.grades.final ?? 80 }),
+    { gpa: (4.5 * 8 + 3.5 * 6) / 14, credits: 14, courses: 2, estimated: 1, skipped: 1, weighted: true });
+  assert.equal(gpaOf(open, creditsOf, { markOf: () => null }), null);
 });
 
 test("heroCredits asks Hero for the subject list with the token", async () => {
@@ -378,6 +450,21 @@ test("heroCredits asks Hero for the subject list with the token", async () => {
   await assert.rejects(heroCredits("tok", { fetchFn: odd.fetchFn }), (e) => e.kind === "format" && e.raw.subjects[0] === "nothing");
   const expired = fakeHero({ "/subject/my-list": [401, { message: "Unauthorized" }] });
   await assert.rejects(heroCredits("old", { fetchFn: expired.fetchFn }), (e) => e.kind === "expired");
+});
+
+test("heroSubjectInfo asks Hero for a course's page with the token", async () => {
+  const { fetchFn, calls } = fakeHero({ "/gradebook/subject?subject_id=3201&load_id=501": [200, SUBJECT_PAGE] });
+  const { info, raw } = await heroSubjectInfo("tok-123", { id: 3201, loadId: 501, name: "Game Theory for Economics" }, { fetchFn });
+  assert.deepEqual(info, { controls: ["Exam"], credits: 6 });
+  assert.deepEqual(raw, SUBJECT_PAGE);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].headers.Authorization, "Bearer tok-123");
+  const odd = fakeHero({ "/gradebook/subject?subject_id=1&load_id=2": [200, ["nothing"]] });
+  await assert.rejects(heroSubjectInfo("tok", { id: 1, loadId: 2 }, { fetchFn: odd.fetchFn }), (e) => e.kind === "format" && e.raw.subject[0] === "nothing");
+  const expired = fakeHero({ "/gradebook/subject?subject_id=1&load_id=2": [401, { message: "Unauthorized" }] });
+  await assert.rejects(heroSubjectInfo("old", { id: 1, loadId: 2 }, { fetchFn: expired.fetchFn }), (e) => e.kind === "expired");
+  const missing = fakeHero({});
+  await assert.rejects(heroSubjectInfo("tok", { id: 1, loadId: 2 }, { fetchFn: missing.fetchFn }), (e) => e instanceof HeroError);
 });
 
 test("columnsOf reads which columns the semester uses", () => {
