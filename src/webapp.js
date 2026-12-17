@@ -40,7 +40,6 @@ export async function validateInitData(initData, botToken, { now = Date.now(), m
 }
 
 const MEMBER = new Set(["creator", "administrator", "member"]);
-const ADMIN = new Set(["creator", "administrator"]);
 
 // Link that opens the bot's main mini app, optionally on one page
 // ("deadlines", "materials" or a course id). Works in groups too.
@@ -52,27 +51,19 @@ export function topicLink(chatId, threadId) {
   return threadId ? `https://t.me/c/${internal}/${threadId}` : `https://t.me/c/${internal}`;
 }
 
-// The chats (of those given) that the user is a member of, and whether they
-// are an admin in any of them.
+// The chats (of those given) that the user is a member of.
 async function memberOf(api, userId, chatIds) {
   const allowed = new Set();
-  let admin = false;
   for (const chatId of new Set(chatIds)) {
     try {
       const m = await api("getChatMember", { chat_id: chatId, user_id: userId });
       if (MEMBER.has(m.status) || (m.status === "restricted" && m.is_member)) allowed.add(chatId);
-      if (ADMIN.has(m.status)) admin = true;
     } catch {
       // not a member, or the bot was removed from that group
     }
   }
-  return { allowed, admin };
+  return { allowed };
 }
-
-// Telegram user IDs from the HERO_TESTERS setting ("1, 2 3"), who see the Hero
-// beta in the app even if they aren't a group admin.
-export const testersFrom = (value) =>
-  String(value ?? "").split(/[\s,;]+/).filter((x) => /^\d{3,15}$/.test(x)).map(Number);
 
 // Entries are marked as changed in the app for this long.
 const SHOW_CHANGED = 3 * 24 * 3600e3;
@@ -96,12 +87,11 @@ function personalEntry(e, now) {
 // Everything the app shows from the server, for one Telegram user: the
 // deadlines of the groups they're in and, from the sheets linked in those
 // groups, the rows for their student ID (`sid`) or `group`. `recheck`, if
-// given, is called with those sheets first (someone tapped Recheck). `hero`
-// says whether the app shows the Hero beta: to group admins and `testers`.
+// given, is called with those sheets first (someone tapped Recheck).
 export async function appDataForUser(api, store, userId,
-  { sid = null, group = null, now = Date.now(), recheck = null, testers = [] } = {}) {
+  { sid = null, group = null, now = Date.now(), recheck = null } = {}) {
   const [all, sheets, chats] = await Promise.all([store.allUpcoming(now), store.sheetsAll(), store.knownChats()]);
-  const { allowed, admin } = await memberOf(api, userId,
+  const { allowed } = await memberOf(api, userId,
     [...chats, ...all.map((d) => d.chat_id), ...sheets.map((s) => s.chat_id)]);
   let mine = sheets.filter((s) => allowed.has(s.chat_id));
   let rechecked = null;
@@ -125,7 +115,6 @@ export async function appDataForUser(api, store, userId,
       checkedAt: s.checked_at, changedAt: s.changed_at, error: s.error,
     })),
     ...(rechecked ? { recheck: rechecked } : {}),
-    hero: admin || testers.includes(Number(userId)),
   };
 }
 

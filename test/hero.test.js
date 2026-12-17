@@ -6,8 +6,8 @@ import assert from "node:assert/strict";
 
 import {
   HERO_API, HeroError, admissionOf, columnsOf, creditLookup, currentSemester, dataLayout, examNeeded, finalFrom, gpaMark,
-  gpaOf, gradePoints, heroCredits, heroGradebook, heroLogin, heroSemesters, heroSubjectInfo, holdEarlyFinal, isPassFail, nameKey,
-  passNeeded, passedOf, readCredits, readGradebook, readSubjectInfo, semesterList, semesterOpen, termOf,
+  gpaOf, gradePoints, heroCredits, heroGradebook, heroLogin, heroProfile, heroSemesters, heroSubjectInfo, holdEarlyFinal, isPassFail, nameKey,
+  passNeeded, passedOf, readCredits, readGradebook, readProfile, readSubjectInfo, semesterList, semesterOpen, termOf,
 } from "../public/hero.js";
 import { GRADES } from "../public/courses.js";
 
@@ -563,4 +563,25 @@ test("dataLayout keeps the shape and hides every value", () => {
   assert.deepEqual(first.subject.employee, { "<id>": "text", "…": "2 entries" });
   assert.deepEqual(first.subject.imagesUrls, { original: "text", "<key>": "text", "…": "2 entries" });
   assert.deepEqual(dataLayout({ a: true, b: null, c: "", d: "12.5" }), { a: "boolean", b: null, c: "", d: "number as text" });
+});
+
+test("readProfile keeps only the student ID, and only a plain number", () => {
+  const profile = { id: 7, role: "learner", person: { first_name: "Student", last_name: "Example" }, avatar: "a.png",
+    educationProgramGroupName: "ECON-28", learner: { id: 3, IDU: " 1234567 ", status: "active" } };
+  assert.deepEqual(readProfile(profile), { sid: "1234567" });
+  assert.deepEqual(readProfile({ data: profile }), { sid: "1234567" });
+  for (const IDU of ["", "U123", "12", "12345678901", null, 1234.5]) assert.deepEqual(readProfile({ learner: { IDU } }), { sid: null }, String(IDU));
+  assert.deepEqual(readProfile(null), { sid: null });
+  assert.deepEqual(readProfile({}), { sid: null });
+});
+
+test("heroProfile reads the student ID from Hero's profile, with the login token", async () => {
+  const path = `/users/current?${new URLSearchParams({ expand: "courseCategories,preferredCategories" })}`;
+  const { fetchFn, calls } = fakeHero({ [path]: [200, { learner: { IDU: "7654321" } }] });
+  const got = await heroProfile("tok", { fetchFn });
+  assert.deepEqual(got.profile, { sid: "7654321" });
+  assert.deepEqual(got.raw, { learner: { IDU: "7654321" } });
+  assert.equal(calls[0].headers.Authorization, "Bearer tok");
+  const expired = fakeHero({ [path]: [401, { message: "Unauthorized" }] });
+  await assert.rejects(heroProfile("tok", { fetchFn: expired.fetchFn }), (e) => e.kind === "expired");
 });

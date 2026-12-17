@@ -4,7 +4,7 @@ A Telegram helper bot for the Economics & Data Science, Class of 2028 group chat
 
 ## Class app
 
-`/app` (formerly `/calc`, which still works) opens a mini app (`public/app/`) covering all five Fall 2026 courses. It has three tabs at the bottom, and a fourth, **Hero**, for those testing it (see [Hero tab](#hero-tab-testing)):
+`/app` (formerly `/calc`, which still works) opens a mini app (`public/app/`) covering all five Fall 2026 courses. It has four tabs at the bottom:
 
 - **Grades**: the predicted grade in every course, the final exam score needed for the next grade, and a credit-weighted GPA. Deadlines and your exams in the next 3 days are shown too. Tap a course to open its page, which has:
   - score inputs and an expected final (a box and a slider);
@@ -13,6 +13,7 @@ A Telegram helper bot for the Economics & Data Science, Class of 2028 group chat
   - the course's upcoming deadlines, your exam room and time for it, and its materials.
 - **Deadlines**: at the top, **Just for you**: your own rows from the sheets linked in your class groups (see [Exam rooms](#exam-rooms)), such as each exam's time and room. Below that, upcoming deadlines from the class groups, grouped into Today, Tomorrow, Next 7 days and Later. Each one is labelled with its course or topic. Tap one to open its topic in the group. The tab icon shows how many deadlines and exams are within 3 days.
 - **Materials**: each course's Drive folder, syllabus post and the professors' links, in a card per course. Tap a course to open or close it; the app remembers which ones you left open.
+- **Hero**: grades, attendance and GPA from Hero, the university's learning platform, for those who connect it (see [Hero tab](#hero-tab)).
 
 Grading weights come from the syllabuses and live in `public/courses.js`, together with the links. Scores are calculated and saved only on the student's own device: in the browser's storage, and also in Telegram's device storage (Bot API 9.0+) in case the browser's storage is cleared. The app follows the Telegram theme (light or dark) and uses Telegram's back button, haptics and "Add to Home Screen".
 
@@ -30,7 +31,7 @@ Rooms are published in Google Sheets, and not everyone takes an exam in the same
 
 The name (`Final exams`) is optional. So is the date, which is the first exam day: it's needed when the sheet only gives weekdays ("Monday M-1 9:45 AM"), as the university's room distribution does. Without it, the app shows "Monday, 09:45" and can't count down. The bot posts the result in the topic, with a **Find my room** button.
 
-Students add their student ID once in the app (Deadlines tab). It's saved on their phone and sent only to look up their rows. The app then shows each of their exams with its time, room and seat, and the exam is also listed on the course page and under Due soon. Anyone in the group can look up any ID, just as anyone with the link can read the sheet.
+Students add their student ID once in the app (Deadlines tab), or let the app fill it in from Hero (see [Hero tab](#hero-tab)). It's saved on their phone and sent only to look up their rows. The app then shows each of their exams with its time, room and seat, and the exam is also listed on the course page and under Due soon. Anyone in the group can look up any ID, just as anyone with the link can read the sheet.
 
 **Sheets the bot can read.** The sheet must be shared as **Anyone with the link** (Viewer). Downloads may be turned off. The bot finds the column of student IDs (or of group codes such as `JED3`) by itself, and reads either layout:
 
@@ -43,11 +44,13 @@ Without a tab in the link (`#gid=…`), every tab is read and tabs without IDs, 
 
 `/sheets` lists the linked sheets, `/sheet_delete <id>` unlinks one, and `/sheet` with the same link again updates it (for example, with a new name or first exam day).
 
-## Hero tab (testing)
+## Hero tab
 
-The **Hero** tab shows a student's grades and attendance from Hero (`newuzbekistan.hero.study`), the university's learning platform, for any of their semesters, and their GPA semester by semester. While this is tested, only admins of the class groups get the tab, plus anyone listed in the optional `HERO_TESTERS` secret (see [Setup](#setup)). Everyone else doesn't see it, and their app never contacts Hero.
+The **Hero** tab shows a student's grades and attendance from Hero (`newuzbekistan.hero.study`), the university's learning platform, for any of their semesters, and their GPA semester by semester. Every student gets the tab; the app contacts Hero only for those who connect it.
 
-- **Connect Hero** asks for the Hero email and password once. The app logs in to Hero's API straight from the phone, the same way Hero's own website does. The password isn't saved anywhere. Only Hero's login token is kept, in the app's storage on that phone. Nothing from Hero passes through the bot's server.
+- **Connect Hero** asks for the Hero email and password once. The app logs in to Hero's API straight from the phone, the same way Hero's own website does. The password isn't saved anywhere. Only Hero's login token is kept, in the app's storage on that phone. Grades and attendance never pass through the bot's server.
+- **Student ID from Hero.** If no student ID is saved for exam rooms, the app fills it in from Hero's profile (the "ID" Hero shows), and the ID card on the Deadlines tab says "From Hero". It's then sent to look up exam rooms like a typed one. Nothing else is kept from the profile: no name or photo. The student can change or clear it; a cleared ID isn't filled in again. The profile is read again every 6 hours.
+- **Midterms from Hero.** Hero has each course's midterm, which the Grades tab can use: when it differs from the midterm there (or there's none yet), the Grades tab shows **Use your midterms from Hero** with each course's midterm, and the course page shows **Hero has your midterm: … Use it** above the scores. The course's page in the Hero tab has **Use Hero's midterm** too. Nothing changes until it's tapped.
 - **GPA.** At the top: the overall GPA of the semesters that are over, and what it is with the semester going on now counted so far ("With Fall 2026 so far"). Then a line chart of the GPA by semester: tap a point (or drag along the chart, or use the arrow keys) to see that semester's GPA, credits and number of courses. Below the chart, every semester is listed with the same numbers, newest first, with how much each went up or down from the one before; tap a semester to see its courses. The semester going on now has a GPA **so far** (a hollow point on a dashed line): courses with a final grade count with it; our courses count with the grade the Grades tab predicts (with the final exam score expected there), and not at all until they have scores there, as Hero's ratings don't follow their formulas; other subjects count with the final grade they're heading for, taking the exam to go as well as the admission rating (before that, the ratings or average so far). The note under the chart says which courses still need scores in the Grades tab.
 
   Hero doesn't send a GPA, so the app works it out the university's way: each final grade gives its points on the 4.5 scale (A+ 4.5, A 4, B+ 3.5, B 3, C+ 2.75, C 2.5, D 2, F 0), averaged by credits. The credits are the ECTS credits on the course's page in Hero (else Hero's own credits), else in Hero's list of subjects (its "My subjects" page), found by Hero's subject ID, else by name. Courses with no credits don't count, and the tab says how many were left out; if Hero sends no credits at all, every course counts the same, and the tab says that too.
@@ -60,7 +63,7 @@ The **Hero** tab shows a student's grades and attendance from Hero (`newuzbekist
 
   **Early final grades.** Hero can show a final grade before the exam. While a semester is going on, a final grade counts only once the exam (or its retake) is in; until then the course is shown as before its exam, and the tab says which courses Hero shows an early final grade for.
 - **Tap a course** to open its page. For one of our courses before its final grade:
-  - **Predicted grade**: the grade the Grades tab predicts, with the final exam score expected there. **Edit your scores** opens the course in the Grades tab; Back returns to this page.
+  - **Predicted grade**: the grade the Grades tab predicts, with the final exam score expected there. **Use Hero's midterm** puts Hero's midterm in the Grades tab, when they differ. **Edit your scores** opens the course in the Grades tab; Back returns to this page.
   - **Final exam needed**: the final exam score for each grade, by the course's formula, as on the Grades tab, and whether Hero shows the student as admitted to the exam.
   - **In Hero**: Hero's own numbers (average, midterm, rating, admission rating, and a final grade shown before the exam), as Hero has them. They aren't used.
 
@@ -73,7 +76,7 @@ The **Hero** tab shows a student's grades and attendance from Hero (`newuzbekist
   - **Marks**: every lesson with a mark, newest first.
 
   Lesson times are in Tashkent time.
-- The app reads Hero again when the tab opens and a semester's grades are more than 10 minutes old, or when you tap **Refresh**. The lists of semesters and subjects (with the credits) are read again every 6 hours. For the GPA, the other semesters are read in the background, one at a time, the latest first, and again after 3 days; one that can't be read is tried again next time. Each course's page in Hero (its final control and credits) is read once, in the background, and kept on the phone; when Hero doesn't answer for three of them, the rest wait for the next visit. When Hero's login expires, the app asks to connect again.
+- The app reads Hero again when the tab opens and a semester's grades are more than 10 minutes old, or when you tap **Refresh**. The lists of semesters and subjects (with the credits) and the profile (for the student ID) are read again every 6 hours. For the GPA, the other semesters are read in the background, one at a time, the latest first, and again after 3 days; one that can't be read is tried again next time. Each course's page in Hero (its final control and credits) is read once, in the background, and kept on the phone; when Hero doesn't answer for three of them, the rest wait for the next visit. When Hero's login expires, the app asks to connect again.
 - **Disconnect** removes the login and everything read from Hero from the phone.
 - **Copy data layout** copies the shape of Hero's answers with every value hidden (no grades, names or IDs), to help improve the tab.
 
@@ -135,7 +138,6 @@ The list shows each deadline's topic. The bot learns a topic's name when `/deadl
    Repeat this step if the token changes. When a deploy changes the commands or the app's address, the bot registers them again by itself on its next message or app request, so there's no need to open `/setup` after each deploy.
 5. Mini app: in @BotFather, open your bot → **Bot Settings** → **Configure Mini App** → enable it with the URL `https://econ315-score-bot.<your-subdomain>.workers.dev/app/`. This makes the app's buttons and `t.me/<bot>?startapp` links work in groups.
 6. Add the bot to the group and **make it an admin** with the "Delete messages" right. The admin role lets it send ephemeral messages reliably, and lets it see topic names. The delete right lets it remove commands that people typed visibly.
-7. Optional: to show the [Hero tab](#hero-tab-testing) to someone who isn't a group admin, add a secret named `HERO_TESTERS` with their Telegram user IDs, separated by commas, the same way as `BOT_TOKEN` in step 3. Use a secret, not a variable, so the IDs stay out of this public repo.
 
 Deadlines, topic names and the rows read from linked sheets live in a SQLite Durable Object (`Store`), which also does the reading. A cron trigger checks for deadline reminders every 15 minutes. Both are declared in `wrangler.toml`, so a deploy creates them.
 

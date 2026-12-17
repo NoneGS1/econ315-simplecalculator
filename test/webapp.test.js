@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import worker from "../src/index.js";
 import { DeadlineStore } from "../src/store.js";
-import { appDataForUser, deadlinesForUser, testersFrom, topicLink, validateInitData } from "../src/webapp.js";
+import { appDataForUser, deadlinesForUser, topicLink, validateInitData } from "../src/webapp.js";
 
 const TOKEN = "123456:TEST-token";
 const NOW = Date.parse("2026-11-25T10:00:00Z");
@@ -54,7 +54,7 @@ test("only deadlines from groups the user is in", async () => {
   assert.equal(topicLink(-1003803621408, null), "https://t.me/c/3803621408");
 });
 
-test("the Hero beta shows only to group admins and HERO_TESTERS", async () => {
+test("membership is asked only about groups, and the Hero tab is for everyone (no flag)", async () => {
   const db = new DatabaseSync(":memory:");
   const store = new DeadlineStore({ exec: (q, ...p) => { const r = db.prepare(q).all(...p); return { toArray: () => r }; } });
   store.setTopic(-1001, 7, "Game Theory"); // the bot knows the group only from a topic: no deadlines, no sheets
@@ -62,14 +62,7 @@ test("the Hero beta shows only to group admins and HERO_TESTERS", async () => {
   const statuses = { 101: "creator", 102: "administrator", 103: "member", 104: "left" };
   const asked = [];
   const api = async (method, p) => { asked.push(p.chat_id); return { status: statuses[p.user_id] }; };
-  const hero = async (userId, testers = []) => (await appDataForUser(api, store, userId, { now: NOW, testers })).hero;
-  assert.equal(await hero(101), true);
-  assert.equal(await hero(102), true);
-  assert.equal(await hero(103), false);
-  assert.equal(await hero(104), false);
-  assert.equal(await hero(103, testersFrom("100200300, 103")), true);
-  assert.deepEqual(testersFrom(" 12345;67890 x 1 "), [12345, 67890]);
-  assert.deepEqual(testersFrom(undefined), []);
+  for (const userId of [101, 102, 103, 104]) assert.equal("hero" in await appDataForUser(api, store, userId, { now: NOW }), false);
   assert.ok(asked.every((id) => id === -1001));
 });
 
