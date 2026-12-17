@@ -6,6 +6,12 @@ Newest first. Each entry links to its pull request.
 ## 2026-12-17
 
 ### Added
+- **GPA from Hero, in testing** ([#20](https://github.com/NoneGS1/econ315-simplecalculator/pull/20)): the Hero tab now shows your GPA and how it has changed from semester to semester. Hero doesn't send a GPA, so the app works it out from your final grades and the credits in Hero, on the university's 4.5 scale.
+  - **Overall GPA** of the semesters that are over, at the top.
+  - A **chart of your GPA by semester**. Tap a point to see that semester's GPA, credits and courses. The semester going on now shows a GPA **so far**, an estimate until its final grades are in.
+  - **Show N semesters** lists the same numbers, with how much each semester went up or down. Tap one to see its courses.
+  - The semester menu shows the GPA of the semester you picked, and semester names read "Fall 2026" instead of "FALL 2026".
+  - Like before, only group admins and a few testers see the Hero tab.
 - **Exam needed, from Hero** ([#19](https://github.com/NoneGS1/econ315-simplecalculator/pull/19)): before an exam, the Hero tab shows the lowest exam score you need for each grade. Hero's final grade is 60% admission rating + 40% exam. Until Hero sets your admission rating, the scores come from your rating so far.
   - The course list shows the score needed for the next grade up, as the Grades tab does.
   - Each course now opens its own page, which is less cluttered than the long card before. It shows admission rating + exam = final grade, then **Exam needed**, then **Attendance**: a bar towards the absence limit, with missed classes grouped by day. **Marks** come last.

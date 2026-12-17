@@ -12,11 +12,14 @@
 //   GET  /gradebook/semesters-list                → the student's semesters
 //   GET  /gradebook/gradebook-data?semester_id=…  → grades and attendance
 //   GET  /gradebook/semester-settings?id=…        → which grade columns apply
+//   GET  /subject/my-list                         → every semester's subjects, with credits
 //
 // Hero's final grade is 60% of the admission rating and 40% of the exam, which
-// gives the exam score needed for each grade (examNeeded).
+// gives the exam score needed for each grade (examNeeded). The GPA is worked
+// out here from the final grades and credits (gpaOf), on the university's
+// 4.5 scale.
 
-import { COURSES, courseFor } from "./courses.js";
+import { COURSES, courseFor, letterFor } from "./courses.js";
 
 export const HERO_API = "https://api.newuzbekistan.hero.study/v1";
 export const HERO_SITE = "https://newuzbekistan.hero.study";
@@ -86,6 +89,12 @@ export async function heroLogin(email, pass, fetchFn = fetch) {
 const num = (v) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
 const clean = (v) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "");
 const list = (v) => (Array.isArray(v) ? v : []);
+const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : null);
+// An ID Hero gives: a positive whole number, else null.
+const idOf = (v) => {
+  const n = num(v);
+  return n !== null && n > 0 && Number.isInteger(n) ? n : null;
+};
 // Hero's times are Unix seconds.
 const secs = (v) => {
   const n = num(v);
@@ -229,9 +238,10 @@ function readLessons(events) {
 // every absence, `unexcused` those without a valid reason, `left` how many
 // more are allowed before the limit. `counted` are the absences that count
 // toward the limit (only the unexcused ones in some semesters, then
-// `onlyUnexcused`), and `limit` is how many may count in all. `ours`: match
-// subjects to our courses (only for the term our courses are for, as other
-// terms have other courses with similar names).
+// `onlyUnexcused`), and `limit` is how many may count in all. `id` is Hero's
+// subject ID, which finds the subject's credits. `ours`: match subjects to our
+// courses (only for the term our courses are for, as other terms have other
+// courses with similar names).
 export function readGradebook(book, { ours = true } = {}) {
   const subjects = book?.resultSubjects;
   if (!subjects || typeof subjects !== "object") {
@@ -242,9 +252,12 @@ export function readGradebook(book, { ours = true } = {}) {
     String(book.settings?.extend_limit_absence ?? "") === "1" && String(admit.extend_absence ?? "") === "0";
   const ratingIds = [...new Set(list(book.calendar_ratings).map((r) => num(r?.id)).filter((id) => id !== null))];
   const order = (s) => (s.course ? COURSES.findIndex((c) => c.id === s.course) : COURSES.length);
-  return Object.values(subjects)
-    .filter((s) => s && typeof s === "object")
-    .map((s) => {
+  // The subject's ID: its admission row and marks carry it (the list's keys may be other IDs).
+  const idIn = (s, admit, key) => [admit.subject_id, obj(s.final_grade)?.subject_id, obj(s.rd)?.subject_id,
+    obj(list(s.events)[0])?.subject_id, key].map(idOf).find((id) => id !== null) ?? null;
+  return Object.entries(subjects)
+    .filter(([, s]) => s && typeof s === "object")
+    .map(([key, s]) => {
       const admit = s.admit && typeof s.admit === "object" ? s.admit : {};
       const name = clean(s.subject?.name) || clean(admit.name);
       const code = clean(s.subject?.code);
@@ -254,6 +267,7 @@ export function readGradebook(book, { ours = true } = {}) {
       const left = num(only ? admit.avaibale_count_no_reason : admit.avaibale_count_all);
       const counted = only ? unexcused : used;
       return {
+        id: idIn(s, admit, key),
         name,
         code: code || null,
         course: ours ? courseOfSubject(name, code)?.id ?? null : null,
@@ -309,6 +323,94 @@ export function admissionOf(grades, columns = null) {
   return { value: ratings.reduce((a, b) => a + b, 0) / ratings.length, estimated: true };
 }
 
+// ---- GPA -----------------------------------------------------------------------------
+
+// A subject's name as a key, to match a subject between Hero's lists.
+export const nameKey = (name) => clean(String(name ?? "").replace(/&amp;/g, "&")).toLowerCase();
+
+// Credits per subject from /subject/my-list (Hero's "My subjects" page), by
+// subject ID and by name. Each semester lists its subjects, electives inside a
+// list of choices (subject_list_id). A subject's credits are its `ects`, else
+// its `credit_count`; subjects with neither (0) are left out.
+export function readCredits(raw) {
+  const data = obj(raw);
+  if (!data) throw new HeroError("Hero's list of subjects came in a form the app doesn't know yet.", "format");
+  const ids = {};
+  const names = {};
+  const add = (value, ...moreIds) => {
+    const s = obj(value);
+    if (!s) return;
+    const credits = [s.ects, s.credit_count].map(num).find((c) => c !== null && c > 0) ?? null;
+    if (credits === null) return;
+    for (const id of [s.id, ...moreIds].map(idOf)) if (id !== null) ids[id] = credits;
+    const name = nameKey(s.name);
+    if (name && !(name in names)) names[name] = credits;
+  };
+  const semesters = obj(data.semesters) ? Object.values(data.semesters) : list(data.semesters);
+  for (const sem of semesters) {
+    for (const value of list(obj(sem)?.subjects)) {
+      const item = obj(value);
+      if (!item) continue;
+      if (item.subject_list_id) list(obj(item.list)?.subjectList).forEach((s) => add(s));
+      else if (obj(item.subject)) add(item.subject, item.subject_id);
+      else add(item);
+    }
+  }
+  list(data.currentSubject).forEach((s) => add(s));
+  return { ids, names };
+}
+
+// Finds a gradebook subject's credits in readCredits' lists: by ID, else by name.
+export function creditLookup(credits) {
+  const ids = obj(credits?.ids) ?? {};
+  const names = obj(credits?.names) ?? {};
+  return (s) => (s.id === null || s.id === undefined ? null : num(ids[s.id])) ?? num(names[nameKey(s.name)]) ?? null;
+}
+
+// Grade points on the university's scale: A+ 4.5, A 4, B+ 3.5, B 3, C+ 2.75,
+// C 2.5, D 2 and F 0.
+export const gradePoints = (mark) => letterFor(mark).points;
+
+// The mark a course counts with in the GPA: its final grade. With `estimate`,
+// a course without one counts with the final grade it's heading for: 60% of
+// the admission rating (or of the ratings so far) and 40% of the exam, taking
+// the exam to go as well as the admission rating while it isn't in. Before any
+// rating, the latest average of the lesson marks. Null when there's nothing.
+export function gpaMark(g, estimate = false) {
+  if (g.final !== null) return g.final;
+  if (!estimate) return null;
+  const admission = admissionOf(g)?.value ?? null;
+  const exam = g.retake ?? g.exam;
+  if (admission !== null) return exam === null ? admission : finalFrom(admission, exam);
+  if (exam !== null) return exam;
+  return [...g.periods].reverse().find((p) => p.average !== null)?.average ?? null;
+}
+
+// The GPA of some courses: the credit-weighted average of their grade points.
+// Courses count with their final grade, or with `estimate`, gpaMark's estimate
+// until it's in (`estimated` of them). When Hero gives credits, courses
+// without credits don't count (`skipped`); when it gives none at all, every
+// course counts the same (`weighted` false, `credits` null). Null when no
+// course counts.
+export function gpaOf(subjects, creditsOf = () => null, { estimate = false } = {}) {
+  const marked = list(subjects)
+    .map((s) => ({ mark: gpaMark(s.grades, estimate), credits: creditsOf(s), estimated: s.grades.final === null }))
+    .filter((x) => x.mark !== null);
+  const weighted = marked.some((x) => x.credits !== null);
+  const counted = weighted ? marked.filter((x) => x.credits !== null) : marked;
+  if (!counted.length) return null;
+  const weight = (x) => (weighted ? x.credits : 1);
+  const total = counted.reduce((sum, x) => sum + weight(x), 0);
+  return {
+    gpa: counted.reduce((sum, x) => sum + gradePoints(x.mark) * weight(x), 0) / total,
+    credits: weighted ? total : null,
+    courses: counted.length,
+    estimated: counted.filter((x) => x.estimated).length,
+    skipped: marked.length - counted.length,
+    weighted,
+  };
+}
+
 // One semester's grades and attendance. `raw` holds Hero's answers for
 // dataLayout(); on a format error it is attached to the error as well.
 export async function heroGradebook(token, semester, { fetchFn = fetch, ours = true } = {}) {
@@ -327,6 +429,17 @@ export async function heroGradebook(token, semester, { fetchFn = fetch, ours = t
     return { subjects: readGradebook(gradebook, { ours }), columns: columnsOf(semesterSettings), raw };
   } catch (e) {
     if (e instanceof HeroError) e.raw = raw;
+    throw e;
+  }
+}
+
+// Every semester's subjects and their credits, for the GPA.
+export async function heroCredits(token, { fetchFn = fetch } = {}) {
+  const raw = await call("/subject/my-list", { token, fetchFn });
+  try {
+    return { credits: readCredits(raw), raw };
+  } catch (e) {
+    if (e instanceof HeroError) e.raw = { subjects: raw };
     throw e;
   }
 }
