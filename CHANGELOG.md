@@ -6,6 +6,10 @@ Newest first. Each entry links to its pull request.
 ## 2026-12-17
 
 ### Added
+- **Exam needed, from Hero** ([#19](https://github.com/NoneGS1/econ315-simplecalculator/pull/19)): before an exam, the Hero tab shows the lowest exam score you need for each grade. Hero's final grade is 60% admission rating + 40% exam. Until Hero sets your admission rating, the scores come from your rating so far.
+  - The course list shows the score needed for the next grade up, as the Grades tab does.
+  - Each course now opens its own page, which is less cluttered than the long card before. It shows admission rating + exam = final grade, then **Exam needed**, then **Attendance**: a bar towards the absence limit, with missed classes grouped by day. **Marks** come last.
+  - Like before, only group admins and a few testers see the Hero tab.
 - **Hero tab, in testing** ([#18](https://github.com/NoneGS1/econ315-simplecalculator/pull/18)): Hero now has its own tab, with your grades as well as your attendance.
   - It opens on the semester going on now, and a menu at the top switches to any other semester. Before, it always showed the first semester in Hero's list.
   - Each course shows its grade so far (the final grade with its letter, or the latest rating or average) and its absences.

@@ -5,9 +5,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  HERO_API, HeroError, columnsOf, currentSemester, dataLayout, heroGradebook, heroLogin, heroSemesters,
-  readGradebook, semesterList, termOf,
+  HERO_API, HeroError, admissionOf, columnsOf, currentSemester, dataLayout, examNeeded, finalFrom, heroGradebook,
+  heroLogin, heroSemesters, readGradebook, semesterList, termOf,
 } from "../public/hero.js";
+import { GRADES } from "../public/courses.js";
 
 const NOW = Date.parse("2026-12-17T10:00:00Z");
 const sec = (iso) => Date.parse(iso) / 1000;
@@ -208,11 +209,14 @@ test("readGradebook: attendance, grades and the lessons worth listing", () => {
   ]);
   assert.equal(gt.lessons[1].at, sec("2026-10-29T04:00:00Z"));
   assert.equal(gt.lessons[1].name, "Seminar");
+  // The limit: the absences that count, plus those still allowed.
+  assert.deepEqual(list.map((s) => [s.counted, s.limit, s.onlyUnexcused]), [[2, 8, false], [5, 5, false], [0, 8, false], [1, 8, false]]);
   // When the semester counts only unexcused absences (and the subject says so).
   const strict = structuredClone(GRADEBOOK);
   strict.settings.extend_limit_absence = "1";
   strict.resultSubjects[9004].admit.extend_absence = "0";
-  assert.equal(readGradebook(strict).find((s) => s.course === "mgt").left, 2);
+  const mgt = readGradebook(strict).find((s) => s.course === "mgt");
+  assert.deepEqual([mgt.left, mgt.counted, mgt.limit, mgt.onlyUnexcused], [2, 3, 5, true]);
   assert.throws(() => readGradebook({ data: [] }), (e) => e.kind === "format");
 });
 
@@ -235,6 +239,32 @@ test("marks are matched to their rating period by rating_id", () => {
   book.resultSubjects[9002].average = [mark(65, 900)];
   const gt = readGradebook(book).find((s) => s.course === "gt");
   assert.deepEqual(gt.grades.periods.map((p) => [p.average, p.rating]), [[65, 60], [null, 70]]);
+});
+
+test("exam needed: Hero's final grade is 60% admission rating and 40% exam", () => {
+  assert.equal(finalFrom(80, 70), 76);
+  // With an admission rating of 68.5: the lowest whole exam score for each grade.
+  const needs = GRADES.filter((g) => g.letter !== "F").map((g) => [g.letter, examNeeded(68.5, g.min)]);
+  assert.deepEqual(needs, [["A+", null], ["A", null], ["B+", 85], ["B", 60], ["C+", 48], ["C", 23], ["D", 0]]);
+  assert.ok(finalFrom(68.5, 60) >= 65 && finalFrom(68.5, 59) < 65);
+  // Exact scores aren't pushed up by rounding errors; the ends of the scale.
+  assert.equal(examNeeded(75, 75), 75);
+  assert.equal(examNeeded(85, 85), 85);
+  assert.equal(examNeeded(0, 40), 100);
+  assert.equal(examNeeded(0, 50), null);
+  assert.equal(examNeeded(100, 93), 83);
+});
+
+test("admissionOf uses Hero's admission rating, else the ratings so far", () => {
+  const grades = (admission, ...ratings) => ({
+    admission, periods: ratings.map((rating) => ({ average: null, selfStudy: null, midterm: null, rating })),
+  });
+  assert.deepEqual(admissionOf(grades(68.5, 80)), { value: 68.5, estimated: false });
+  assert.deepEqual(admissionOf(grades(null, 80, 70)), { value: 75, estimated: true });
+  assert.deepEqual(admissionOf(grades(null, 80, null)), { value: 80, estimated: true });
+  assert.equal(admissionOf(grades(null, 80), { selfStudy: false, midterm: true, rating: false }), null);
+  assert.equal(admissionOf(grades(null, null)), null);
+  assert.equal(admissionOf(grades(null)), null);
 });
 
 test("columnsOf reads which columns the semester uses", () => {

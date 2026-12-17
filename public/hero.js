@@ -12,6 +12,9 @@
 //   GET  /gradebook/semesters-list                → the student's semesters
 //   GET  /gradebook/gradebook-data?semester_id=…  → grades and attendance
 //   GET  /gradebook/semester-settings?id=…        → which grade columns apply
+//
+// Hero's final grade is 60% of the admission rating and 40% of the exam, which
+// gives the exam score needed for each grade (examNeeded).
 
 import { COURSES, courseFor } from "./courses.js";
 
@@ -224,9 +227,11 @@ function readLessons(events) {
 // Every subject in a semester's /gradebook/gradebook-data, with our courses
 // first. Absences are counted the way Hero's gradebook counts them: `used` is
 // every absence, `unexcused` those without a valid reason, `left` how many
-// more are allowed before the limit. `ours`: match subjects to our courses
-// (only for the term our courses are for, as other terms have other courses
-// with similar names).
+// more are allowed before the limit. `counted` are the absences that count
+// toward the limit (only the unexcused ones in some semesters, then
+// `onlyUnexcused`), and `limit` is how many may count in all. `ours`: match
+// subjects to our courses (only for the term our courses are for, as other
+// terms have other courses with similar names).
 export function readGradebook(book, { ours = true } = {}) {
   const subjects = book?.resultSubjects;
   if (!subjects || typeof subjects !== "object") {
@@ -243,13 +248,21 @@ export function readGradebook(book, { ours = true } = {}) {
       const admit = s.admit && typeof s.admit === "object" ? s.admit : {};
       const name = clean(s.subject?.name) || clean(admit.name);
       const code = clean(s.subject?.code);
+      const only = onlyUnexcused(admit);
+      const used = num(admit.absence_count_all);
+      const unexcused = num(admit.absence_count_no_reason);
+      const left = num(only ? admit.avaibale_count_no_reason : admit.avaibale_count_all);
+      const counted = only ? unexcused : used;
       return {
         name,
         code: code || null,
         course: ours ? courseOfSubject(name, code)?.id ?? null : null,
-        used: num(admit.absence_count_all),
-        unexcused: num(admit.absence_count_no_reason),
-        left: num(onlyUnexcused(admit) ? admit.avaibale_count_no_reason : admit.avaibale_count_all),
+        used,
+        unexcused,
+        left,
+        counted,
+        limit: counted === null || left === null ? null : Math.max(0, counted + left),
+        onlyUnexcused: only,
         total: num(admit.lessons_count),
         grades: readGrades(s, ratingIds, admit),
         lessons: readLessons(s.events),
@@ -266,6 +279,34 @@ export function columnsOf(settings) {
   if (!["is_siw", "is_rk_average", "is_ratings"].some((k) => k in settings)) return null;
   const on = (v) => v === true || Number(v) === 1;
   return { selfStudy: on(settings.is_siw), midterm: on(settings.is_rk_average), rating: on(settings.is_ratings) };
+}
+
+// ---- exam needed -------------------------------------------------------------------
+
+// Hero's final grade (ИО): 60% of the admission rating (РД) and 40% of the exam (ИК).
+export const EXAM_SHARE = 0.4;
+export const finalFrom = (admission, exam) => admission * (1 - EXAM_SHARE) + exam * EXAM_SHARE;
+
+// The lowest whole exam score that gives a final grade of at least `target`:
+// 0 if any score does, null if even 100 doesn't. Whole scores, as exams are
+// marked in whole points; it never assumes Hero rounds the final grade up.
+export function examNeeded(admission, target) {
+  const reaches = (exam) => finalFrom(admission, exam) >= target - 1e-9;
+  if (reaches(0)) return 0;
+  if (!reaches(100)) return null;
+  const exam = Math.ceil((target - admission * (1 - EXAM_SHARE)) / EXAM_SHARE - 1e-9);
+  return reaches(exam) ? exam : Math.min(100, exam + 1);
+}
+
+// The admission rating to work from: Hero's, or until Hero sets it, the
+// average of the period ratings so far (estimated: true). Null when there's
+// neither, or the semester doesn't use ratings.
+export function admissionOf(grades, columns = null) {
+  if (grades.admission !== null) return { value: grades.admission, estimated: false };
+  if (columns && !columns.rating) return null;
+  const ratings = grades.periods.map((p) => p.rating).filter((r) => r !== null);
+  if (!ratings.length) return null;
+  return { value: ratings.reduce((a, b) => a + b, 0) / ratings.length, estimated: true };
 }
 
 // One semester's grades and attendance. `raw` holds Hero's answers for
