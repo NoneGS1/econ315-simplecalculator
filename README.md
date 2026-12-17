@@ -1,6 +1,6 @@
 # econ315-simplecalculator
 
-A Telegram helper bot for the Economics & Data Science, Class of 2028 group chat. It started as a calculator for the ECON315 (Game Theory) 30% component and now also has a class app with grades, deadlines, each student's exam rooms and course materials. It runs on Cloudflare Workers.
+A Telegram helper bot for the Economics & Data Science, Class of 2028 group chat. It started as a calculator for the ECON315 (Game Theory) 30% component and now also has a class app with grades, deadlines, each student's exam rooms and course materials, and, in testing, attendance from Hero. It runs on Cloudflare Workers.
 
 ## Class app
 
@@ -11,6 +11,8 @@ A Telegram helper bot for the Economics & Data Science, Class of 2028 group chat
   - the predicted grade on the university scale;
   - the final needed for every letter grade (tap one to try it);
   - the course's upcoming deadlines, your exam room and time for it, and its materials.
+
+  While it's being tested, group admins also see their attendance from Hero here (see [Hero attendance](#hero-attendance-testing)).
 - **Deadlines**: at the top, **Just for you**: your own rows from the sheets linked in your class groups (see [Exam rooms](#exam-rooms)), such as each exam's time and room. Below that, upcoming deadlines from the class groups, grouped into Today, Tomorrow, Next 7 days and Later. Each one is labelled with its course or topic. Tap one to open its topic in the group. The tab icon shows how many deadlines and exams are within 3 days.
 - **Materials**: each course's Drive folder, syllabus post and the professors' links, in a card per course. Tap a course to open or close it; the app remembers which ones you left open.
 
@@ -42,6 +44,18 @@ Without a tab in the link (`#gid=…`), every tab is read and tabs without IDs, 
 **Changes.** Sheets aren't read on a timer. They're read when linked, and again when someone taps **Recheck** in the app. One download serves everyone for 2 minutes, however many people tap. When a recheck finds that rooms or times changed, the app marks each changed exam with its old room or time for 3 days ("Moved from MATH 106"), and the bot posts one short notice in the topic, at most every 2 hours. If the sheet can't be read any more (for example, it's no longer shared), the app keeps showing the last rows it read and says why.
 
 `/sheets` lists the linked sheets, `/sheet_delete <id>` unlinks one, and `/sheet` with the same link again updates it (for example, with a new name or first exam day).
+
+## Hero attendance (testing)
+
+The Grades tab can show how many absences a student has used, and has left, in each course. It reads them from Hero (`newuzbekistan.hero.study`), the university's learning platform. While this is tested, only admins of the class groups see it, plus anyone listed in the optional `HERO_TESTERS` secret (see [Setup](#setup)).
+
+- **Connect Hero** asks for the Hero email and password once. The app logs in to Hero's API straight from the phone, the same way Hero's own website does. The password isn't saved anywhere. Only Hero's login token is kept, in the app's storage on that phone. Nothing from Hero passes through the bot's server.
+- Each course shows its absences, how many of them were unexcused, and how many are left before the limit, counted the way Hero's gradebook counts them. The badge turns amber when 2 or fewer are left, and red when none are. Hero's subjects are matched to our courses by code first; other subjects, such as languages, come after ours.
+- The app reads Hero again when the Grades tab opens and the last read is more than 10 minutes old, or when you tap **Refresh**. When Hero's login expires, the app asks to connect again.
+- **Disconnect** removes the login and the attendance from the phone.
+- **Copy data layout** copies the shape of Hero's answers with every value hidden (no grades, names or IDs). It helps build the next steps, such as grades from Hero.
+
+The Hero code is in `public/hero.js`, with tests against a fake Hero in `test/hero.test.js`.
 
 ## Commands
 
@@ -99,6 +113,7 @@ The list shows each deadline's topic. The bot learns a topic's name when `/deadl
    Repeat this step if the token changes. When a deploy changes the commands or the app's address, the bot registers them again by itself on its next message or app request, so there's no need to open `/setup` after each deploy.
 5. Mini app: in @BotFather, open your bot → **Bot Settings** → **Configure Mini App** → enable it with the URL `https://econ315-score-bot.<your-subdomain>.workers.dev/app/`. This makes the app's buttons and `t.me/<bot>?startapp` links work in groups.
 6. Add the bot to the group and **make it an admin** with the "Delete messages" right. The admin role lets it send ephemeral messages reliably, and lets it see topic names. The delete right lets it remove commands that people typed visibly.
+7. Optional: to show the [Hero beta](#hero-attendance-testing) to someone who isn't a group admin, add a secret named `HERO_TESTERS` with their Telegram user IDs, separated by commas, the same way as `BOT_TOKEN` in step 3. Use a secret, not a variable, so the IDs stay out of this public repo.
 
 Deadlines, topic names and the rows read from linked sheets live in a SQLite Durable Object (`Store`), which also does the reading. A cron trigger checks for deadline reminders every 15 minutes. Both are declared in `wrangler.toml`, so a deploy creates them.
 

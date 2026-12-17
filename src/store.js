@@ -154,6 +154,14 @@ export class DeadlineStore {
     this.rows("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)");
   }
 
+  // Every group the bot has stored something for (deadlines, topics, sheets).
+  // Private chats (positive IDs) are left out.
+  knownChats() {
+    return this.rows(
+      "SELECT chat_id FROM deadlines UNION SELECT chat_id FROM topics UNION SELECT chat_id FROM sheets",
+    ).map((r) => r.chat_id).filter((id) => id < 0);
+  }
+
   getMeta(key) {
     return this.rows("SELECT v FROM meta WHERE k = ?", key)[0]?.v ?? null;
   }
