@@ -1,4 +1,5 @@
-// Hero, the university's learning platform: login and attendance.
+// Hero, the university's learning platform: login, semesters, grades and
+// attendance.
 //
 // The class app calls Hero straight from the student's phone. Hero's API lets
 // other websites call it, so the password and Hero's login token never pass
@@ -6,9 +7,11 @@
 // kept on the phone only.
 //
 // The requests are the ones Hero's own web app (newuzbekistan.hero.study)
-// makes: POST /users/login {email, pass} returns {token}, then
-// GET /gradebook/semesters-list and GET /gradebook/gradebook-data?semester_id=…
-// with "Authorization: Bearer <token>". Hero adds ?lang= to every request.
+// makes, with "Authorization: Bearer <token>" and ?lang= on every request:
+//   POST /users/login {email, pass}               → {token}
+//   GET  /gradebook/semesters-list                → the student's semesters
+//   GET  /gradebook/gradebook-data?semester_id=…  → grades and attendance
+//   GET  /gradebook/semester-settings?id=…        → which grade columns apply
 
 import { COURSES, courseFor } from "./courses.js";
 
@@ -77,20 +80,74 @@ export async function heroLogin(email, pass, fetchFn = fetch) {
   throw new HeroError("Hero didn't send a login back. Try again later.", "format");
 }
 
-// The semester to show: the one Hero marks as current, else the one going on
-// now, else the latest. Hero itself hides semesters with status 4.
-export function pickSemester(list, now = Date.now()) {
-  if (!Array.isArray(list)) throw new HeroError("Hero's list of semesters came in a form the app doesn't know yet.", "format");
-  const usable = list.filter((s) => s && typeof s === "object" && Number(s.status) !== 4 && s.semester_id != null);
+const num = (v) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
+const clean = (v) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "");
+const list = (v) => (Array.isArray(v) ? v : []);
+// Hero's times are Unix seconds.
+const secs = (v) => {
+  const n = num(v);
+  return n === null || n <= 0 ? null : n > 1e11 ? Math.round(n / 1000) : n;
+};
+
+// ---- semesters ------------------------------------------------------------------
+
+// The student's semesters, newest first, without the ones Hero hides
+// (status 4). `id` is what the gradebook takes, `key` what its settings take.
+// Hero gives each semester's study dates (study_start, study_end), or on other
+// Hero sites begin_date, end_date and a `current` flag.
+export function semesterList(raw) {
+  if (!Array.isArray(raw)) throw new HeroError("Hero's list of semesters came in a form the app doesn't know yet.", "format");
+  const seen = new Set();
+  return raw
+    .filter((s) => s && typeof s === "object" && Number(s.status) !== 4 && num(s.semester_id) !== null)
+    .map((s, order) => ({
+      id: String(s.semester_id),
+      key: num(s.semesters_semester_id) === null ? null : String(s.semesters_semester_id),
+      name: clean(s.semester_name) || `Semester ${order + 1}`,
+      start: secs(s.study_start ?? s.begin_date),
+      end: secs(s.study_end ?? s.end_date),
+      open: Number(s.is_open) === 1,
+      current: Number(s.current) === 1,
+      order,
+    }))
+    .filter((s) => !seen.has(s.id) && seen.add(s.id))
+    .sort((a, b) => (b.start ?? 0) - (a.start ?? 0) || b.order - a.order)
+    .map(({ order, ...s }) => s);
+}
+
+// The semester to open: the one Hero marks as current, else the one going on
+// now, else the latest that has started (between semesters), else an open
+// one, else the newest.
+export function currentSemester(semesters, now = Date.now()) {
   const t = now / 1000;
-  return usable.find((s) => Number(s.current) === 1)
-    ?? usable.find((s) => Number(s.begin_date) <= t && t <= Number(s.end_date))
-    ?? [...usable].sort((a, b) => (Number(b.begin_date) || 0) - (Number(a.begin_date) || 0))[0]
+  return semesters.find((s) => s.current)
+    ?? semesters.find((s) => s.start !== null && s.end !== null && s.start <= t && t <= s.end)
+    ?? semesters.find((s) => s.start !== null && s.start <= t)
+    ?? semesters.find((s) => s.open)
+    ?? semesters[0]
     ?? null;
 }
 
-const num = (v) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
-const clean = (v) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "");
+// "fall 2026" from "Fall 2026", "FALL 2026" or "2026-2027 Fall", else null.
+export function termOf(name) {
+  const t = String(name ?? "").toLowerCase();
+  const season = /fall|autumn|осен|kuz/.test(t) ? "fall" : /spring|весен|bahor/.test(t) ? "spring"
+    : /summer|летн|yoz/.test(t) ? "summer" : /winter|зимн|qish/.test(t) ? "winter" : null;
+  const year = /(?:^|\D)(20\d\d)(?!\d)/.exec(t)?.[1];
+  return season && year ? `${season} ${year}` : null;
+}
+
+export async function heroSemesters(token, { fetchFn = fetch } = {}) {
+  const raw = await call("/gradebook/semesters-list", { token, fetchFn });
+  try {
+    return { semesters: semesterList(raw), raw };
+  } catch (e) {
+    e.raw = { semesters: raw };
+    throw e;
+  }
+}
+
+// ---- gradebook ------------------------------------------------------------------
 
 // One of our courses, by course code first (so "MATH303 Game Theory" isn't
 // taken for ECON315), then by name.
@@ -104,10 +161,73 @@ export function courseOfSubject(name, code) {
   return c ? OUR_CODES.get(c) ?? null : courseFor(name);
 }
 
-// Absences per subject from /gradebook/gradebook-data, the way Hero's own
-// gradebook counts them: `used` is every absence, `unexcused` those without a
-// valid reason, `left` how many more are allowed before the limit.
-export function readAttendance(book) {
+// A mark from Hero ({mark, …}), or null. Hero keeps 0 where nothing is marked
+// yet, and its own pages hide a lesson's 0 the same way.
+const markOf = (m) => {
+  const v = m && typeof m === "object" ? num(m.mark) : null;
+  return v === null || v === 0 ? null : v;
+};
+
+// Hero's grade columns, the way its gradebook shows them. Per rating period:
+// the average of the lesson marks (Т ср), self-study (СРО), the midterm (РК)
+// and the period's rating (Р). Then the admission rating (РД), whether the
+// student may take the exam (Допуск), the exam (ИК), its retake (ИК fx) and
+// the final grade (ИО). Marks name their period by rating_id, one of the
+// calendar_ratings.
+function readGrades(s, ratingIds, admit) {
+  const lists = { average: list(s?.average), selfStudy: list(s?.siw_average), midterm: list(s?.rk), rating: list(s?.rating) };
+  const count = Math.max(0, ...Object.values(lists).map((l) => l.length));
+  const inPeriod = (marks, p) => {
+    if (ratingIds[p] !== undefined && marks.some((m) => num(m?.rating_id) !== null)) {
+      return marks.find((m) => num(m?.rating_id) === ratingIds[p]);
+    }
+    return marks[p];
+  };
+  const final = s?.final_grade && typeof s.final_grade === "object" ? s.final_grade : null;
+  return {
+    periods: Array.from({ length: count }, (_, p) =>
+      Object.fromEntries(Object.entries(lists).map(([k, marks]) => [k, markOf(inPeriod(marks, p))]))),
+    admission: markOf(s?.rd),
+    admitted: num(admit.admit) === null ? null : num(admit.admit) === 1,
+    exam: markOf(s?.e),
+    retake: markOf(s?.fx), // Hero sends false when there's no retake
+    final: markOf(final),
+    passed: typeof final?.positive_status === "boolean" ? final.positive_status : null,
+  };
+}
+
+// Hero's attendance codes on a lesson.
+export const ATTENDANCE = { none: 0, present: 1, late: 2, absent: 3, excused: 4 };
+
+// The lessons worth listing: those with a mark, and those the student was
+// late for or missed. Newest first.
+function readLessons(events) {
+  return list(events)
+    .filter((e) => e && typeof e === "object")
+    .map((e) => {
+      const status = num(e.status) ?? ATTENDANCE.none;
+      const slot = list(e.schedule)[0] ?? {};
+      return {
+        at: secs(slot.begin_time ?? e.begin_time),
+        name: clean(e.lesson_name) || null,
+        control: clean(slot.subject_control_name) || null, // a midterm or another graded control
+        status,
+        mark: status === ATTENDANCE.absent ? null : markOf(e),
+        selfStudy: markOf({ mark: e.siw_mark }),
+        homework: markOf({ mark: e.homework_mark }),
+      };
+    })
+    .filter((l) => l.mark !== null || l.selfStudy !== null || l.homework !== null || l.status >= ATTENDANCE.late)
+    .sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+}
+
+// Every subject in a semester's /gradebook/gradebook-data, with our courses
+// first. Absences are counted the way Hero's gradebook counts them: `used` is
+// every absence, `unexcused` those without a valid reason, `left` how many
+// more are allowed before the limit. `ours`: match subjects to our courses
+// (only for the term our courses are for, as other terms have other courses
+// with similar names).
+export function readGradebook(book, { ours = true } = {}) {
   const subjects = book?.resultSubjects;
   if (!subjects || typeof subjects !== "object") {
     throw new HeroError("Hero's gradebook came in a form the app doesn't know yet.", "format");
@@ -115,41 +235,62 @@ export function readAttendance(book) {
   // Some semesters count only unexcused absences against the limit.
   const onlyUnexcused = (admit) =>
     String(book.settings?.extend_limit_absence ?? "") === "1" && String(admit.extend_absence ?? "") === "0";
+  const ratingIds = [...new Set(list(book.calendar_ratings).map((r) => num(r?.id)).filter((id) => id !== null))];
   const order = (s) => (s.course ? COURSES.findIndex((c) => c.id === s.course) : COURSES.length);
   return Object.values(subjects)
+    .filter((s) => s && typeof s === "object")
     .map((s) => {
-      const admit = s?.admit && typeof s.admit === "object" ? s.admit : {};
-      const name = clean(s?.subject?.name) || clean(admit.name);
-      const code = clean(s?.subject?.code);
+      const admit = s.admit && typeof s.admit === "object" ? s.admit : {};
+      const name = clean(s.subject?.name) || clean(admit.name);
+      const code = clean(s.subject?.code);
       return {
         name,
         code: code || null,
-        course: courseOfSubject(name, code)?.id ?? null,
+        course: ours ? courseOfSubject(name, code)?.id ?? null : null,
         used: num(admit.absence_count_all),
         unexcused: num(admit.absence_count_no_reason),
         left: num(onlyUnexcused(admit) ? admit.avaibale_count_no_reason : admit.avaibale_count_all),
-        lessons: num(admit.lessons_count),
+        total: num(admit.lessons_count),
+        grades: readGrades(s, ratingIds, admit),
+        lessons: readLessons(s.events),
       };
     })
     .filter((s) => s.name)
     .sort((a, b) => order(a) - order(b) || a.name.localeCompare(b.name));
 }
 
-// The current semester's attendance. `raw` holds Hero's answers for
+// Which of the optional columns the semester uses (Hero's semester settings),
+// or null if that's unknown.
+export function columnsOf(settings) {
+  if (!settings || typeof settings !== "object" || Array.isArray(settings)) return null;
+  if (!["is_siw", "is_rk_average", "is_ratings"].some((k) => k in settings)) return null;
+  const on = (v) => v === true || Number(v) === 1;
+  return { selfStudy: on(settings.is_siw), midterm: on(settings.is_rk_average), rating: on(settings.is_ratings) };
+}
+
+// One semester's grades and attendance. `raw` holds Hero's answers for
 // dataLayout(); on a format error it is attached to the error as well.
-export async function heroAttendance(token, { fetchFn = fetch, now = Date.now() } = {}) {
-  const semesters = await call("/gradebook/semesters-list", { token, fetchFn });
-  const raw = { semesters };
+export async function heroGradebook(token, semester, { fetchFn = fetch, ours = true } = {}) {
+  const settings = semester.key
+    ? call(`/gradebook/semester-settings?id=${encodeURIComponent(semester.key)}`, { token, fetchFn }).catch((e) => {
+      if (e.kind === "expired") throw e;
+      return null; // the grades still show, with every column that has marks
+    })
+    : Promise.resolve(null);
+  const [gradebook, semesterSettings] = await Promise.all([
+    call(`/gradebook/gradebook-data?semester_id=${encodeURIComponent(semester.id)}`, { token, fetchFn }),
+    settings,
+  ]);
+  const raw = { gradebook, settings: semesterSettings };
   try {
-    const semester = pickSemester(semesters, now);
-    if (!semester) return { semester: null, subjects: [], at: now, raw };
-    raw.gradebook = await call(`/gradebook/gradebook-data?semester_id=${encodeURIComponent(semester.semester_id)}`, { token, fetchFn });
-    return { semester: clean(semester.semester_name) || null, subjects: readAttendance(raw.gradebook), at: now, raw };
+    return { subjects: readGradebook(gradebook, { ours }), columns: columnsOf(semesterSettings), raw };
   } catch (e) {
-    if (e instanceof HeroError && e.kind === "format") e.raw = raw;
+    if (e instanceof HeroError) e.raw = raw;
     throw e;
   }
 }
+
+// ---- data layout ---------------------------------------------------------------
 
 // The shape of Hero's answers with every value hidden (text becomes "text",
 // numbers "number"), so a student can send it to improve the app without

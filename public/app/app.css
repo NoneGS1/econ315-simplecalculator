@@ -328,7 +328,30 @@ button { font: inherit; color: inherit; }
 .sync { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 8px 4px 0 16px;
   color: var(--hint); font-size: 12.5px; }
 
-/* ---- Hero beta: attendance ------------------------------------------------- */
+/* ---- Hero tab (testing): grades and attendance ------------------------------ */
+.sem-row { margin: -6px 4px 14px; }
+.sem-pick { -webkit-appearance: none; appearance: none; max-width: 100%; height: 34px; padding: 0 34px 0 14px; border: 0;
+  border-radius: 999px; font: inherit; font-size: 15px; font-weight: 600; color: var(--link); cursor: pointer;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238a8a8e' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 11px center / 15px;
+  background-color: rgb(47 124 246 / .12); background-color: color-mix(in srgb, var(--accent) 13%, transparent); }
+.sem-pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.hfold .row .s + .s { margin-top: 0; }
+.hero-marks { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; padding: 12px 14px 14px 16px; }
+.hm { min-width: 0; padding: 8px 10px; border-radius: 10px; background: var(--bg); }
+.hm small { display: block; color: var(--hint); font-size: 11.5px; font-weight: 500; line-height: 1.25; }
+.hm b { display: block; margin-top: 3px; font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.hm[class*="g-"] b { color: var(--g); }
+.hm b i { font-style: normal; font-size: 14px; }
+.lessons { --inset: 80px; position: relative; border-top: .5px solid var(--sep); }
+.lessons .pill { flex: none; }
+.more > summary { list-style: none; position: relative; padding: 12px 16px 13px; color: var(--link); font-size: 14px;
+  font-weight: 500; cursor: pointer; }
+.more > summary::-webkit-details-marker { display: none; }
+.more > summary::before, .more > summary + .row::before { content: ""; position: absolute; top: 0; right: 0;
+  left: var(--inset, 16px); border-top: .5px solid var(--sep); }
+.more[open] > summary { display: none; }
+.hero-none { margin: 0; padding: 12px 16px 14px; border-top: .5px solid var(--sep); color: var(--hint); font-size: 13.5px; }
+
 .hero-fields { display: grid; gap: 8px; margin-top: 14px; }
 .hero-fields .num { width: 100%; min-width: 0; text-align: left; font-weight: 500; letter-spacing: 0; }
 .pass-row { display: flex; gap: 8px; }

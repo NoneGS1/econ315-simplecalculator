@@ -1,9 +1,13 @@
 // Hero client (public/hero.js) against a fake Hero API. The shapes follow
-// Hero's own web app; all values are made up.
+// what Hero's API sends (field names from a student's data layout, with every
+// value hidden); all values here are made up.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { HERO_API, HeroError, dataLayout, heroAttendance, heroLogin, pickSemester, readAttendance } from "../public/hero.js";
+import {
+  HERO_API, HeroError, columnsOf, currentSemester, dataLayout, heroGradebook, heroLogin, heroSemesters,
+  readGradebook, semesterList, termOf,
+} from "../public/hero.js";
 
 const NOW = Date.parse("2026-12-17T10:00:00Z");
 const sec = (iso) => Date.parse(iso) / 1000;
@@ -26,25 +30,100 @@ function fakeHero(routes) {
   return { fetchFn, calls };
 }
 
+// /gradebook/semesters-list: oldest first, as Hero sends it.
+const semester = (id, semesterId, key, name, start, end, extra = {}) => ({
+  id, department_id: 3, education_program_id: 9, learner_id: 777, semester_id: semesterId, work_education_plan_id: 41,
+  status: 2, learner_signature: 0, adviser_signature: 0, dean_signature: 0, created_at: 1, updated_at: 1, deleted: 0,
+  external_id: null, template_id: null, extend_absence: 0, personal_admit: 0, created_source: 1, year_of_study: 1,
+  semesters_semester_id: key, semester_name: name, study_start: sec(start), study_end: sec(end), is_open: 0,
+  extend_limit_absence: 0, limit_absence_all: 30, limit_absence_no_reason: 20, rd_min: 50, ...extra,
+});
 const SEMESTERS = [
-  { id: 11, semester_id: 501, semesters_semester_id: 7, semester_name: "Spring 2026", status: 3, current: 0, begin_date: sec("2026-01-20"), end_date: sec("2026-06-01") },
-  { id: 12, semester_id: 502, semesters_semester_id: 8, semester_name: "Fall 2026", status: 2, current: 1, begin_date: sec("2026-09-01"), end_date: sec("2027-01-20") },
-  { id: 13, semester_id: 503, semesters_semester_id: 9, semester_name: "Hidden", status: 4, current: 0, begin_date: sec("2027-02-01"), end_date: sec("2027-06-01") },
+  semester(11, 401, 71, "FALL 2024", "2024-09-02", "2025-01-15"),
+  semester(12, 402, 72, "SPRING 2025", "2025-01-27", "2025-06-10"),
+  semester(13, 403, 73, "FALL 2025", "2025-09-01", "2026-01-14"),
+  semester(14, 404, 74, "SPRING 2026", "2026-01-26", "2026-06-09"),
+  semester(15, 405, 75, "FALL 2026", "2026-09-01", "2027-01-13", { is_open: 1 }),
+  semester(16, 406, 76, "SPRING 2027", "2027-01-25", "2027-06-08", { status: 4 }), // hidden by Hero
 ];
+
+// /gradebook/gradebook-data
+const mark = (m, ratingId = 900) => ({
+  mark: m, type: 1, load_id: 1, subject_id: 1, rating_date: sec("2026-11-01"), rating_id: ratingId, positive_status: m >= 50,
+});
+const noMark = () => ({ mark: 0, type: 5, load_id: 1, subject_id: 1, rating_date: null, rating_id: null, positive_status: false });
 const admit = (all, noReason, leftAll, leftNoReason, extra = {}) => ({
-  absence_count_all: String(all), absence_count_no_reason: String(noReason),
-  avaibale_count_all: String(leftAll), avaibale_count_no_reason: String(leftNoReason),
-  lessons_count: "20", extend_absence: "1", subject_id: "1", ...extra,
+  admit: 1, subject_id: 1, learner_id: 777, semester_id: 405, admit_type: 1, extend_absence: 1, personal_admit: 0,
+  id: 1, image_version: 1, image_extension: "png", department_id: 1, name: "x", description: "x", admit_description: "x",
+  allPercent: 5, noReasonPercent: 2, lessons_count: 30,
+  absence_count_all: all, absence_count_no_reason: noReason,
+  avaibale_count_all: leftAll, avaibale_count_no_reason: leftNoReason,
+  avaibale_percent_all: 20, avaibale_percent_no_reason: 15, ...extra,
+});
+const lesson = (id, iso, status, m, extra = {}) => ({
+  id, gradebook_id: 5, learner_id: 777, mark: m, status, user_id: 1, updated_at: 1, created_at: 1, deleted: 0,
+  absence_id: null, time: sec(iso), siw_mark: null, is_quiz: 0, previous_status: null, qr_auto_set_status: 0,
+  appeal_start: null, change_source: "web", homework_mark: null, schedule_id: 1, stream_id: 1, employee_id: 1,
+  lesson_id: id, comment: null, is_siw: 0, stream_name: "S-1", subject_id: 1, subject_name: "x",
+  first_name_en: "Teacher", last_name_en: "", sur_name_en: "One", lesson_number: 1, lesson_type: 2,
+  lesson_name: "Seminar", language_department_id: 1, absence: [],
+  schedule: [{
+    id: 1, load_id: 1, begin_time: sec(iso), end_time: sec(iso) + 4800, subject_id: 1, employee_id: 1, event_type: 1,
+    subject_control_id: null, first_name_en: "Teacher", subject_control_name: null,
+  }],
+  is_remediation: false, remediation_start: null, remediation_end: null, ...extra,
+});
+const subject = (name, a, more = {}) => ({
+  subject: {
+    name, short_name: null, load_id: 1, module: null, department_id: 1,
+    imagesUrls: { "56x56": "a.png", "112x112": "b.png", original: "c.png" }, employee: { 31: "Teacher One", 32: "Teacher Two" },
+  },
+  events: [], average: [], rk: [], rating: [], siw_average: [],
+  rd: noMark(), admit: a, e: noMark(), fx: false, final_grade: { mark: 0, subject_id: 1, positive_status: false },
+  ...more,
+});
+const calendar = (id) => ({
+  semester_calendar_id: 1, id, date: sec("2026-11-01"), name: `Rating ${id}`, subject_control_id: 1, type: 1,
+  intermediate_control_id: 1, final_control_type: 0,
 });
 const GRADEBOOK = {
-  calendar_ratings: [], load_controls: [], settings: { extend_limit_absence: "0" },
   resultSubjects: {
-    9001: { admit: admit(1, 0, 7, 8), subject: { name: "Physical Education" }, events: [] },
-    9002: { admit: admit(2, 1, 6, 7), subject: { name: "Game Theory for Economics", code: "ECON315" }, events: [] },
-    9003: { admit: admit(0, 0, 8, 8), subject: { name: "Game Theory", code: "MATH303" }, events: [] },
-    9004: { admit: admit(5, 3, 0, 2), subject: { name: "Principles of Management" }, events: [] },
+    9001: subject("Physical Education", admit(1, 0, 7, 8)),
+    9002: subject("Game Theory for Economics", admit(2, 1, 6, 7), {
+      average: [mark(78.5)], rk: [mark(81)], rating: [mark(79.4)], siw_average: [mark(0)],
+      events: [
+        lesson(1, "2026-10-01T04:00:00Z", 1, 85), // present, with a mark
+        lesson(2, "2026-10-08T04:00:00Z", 3, 0), // absent
+        lesson(3, "2026-10-15T04:00:00Z", 4, 0), // excused
+        lesson(4, "2026-10-22T04:00:00Z", 1, 0), // present, no mark: not listed
+        lesson(5, "2026-10-29T04:00:00Z", 2, 72, { // late, and the midterm
+          schedule: [{ id: 2, load_id: 1, begin_time: sec("2026-10-29T04:00:00Z"), subject_control_id: 5, subject_control_name: "Midterm exam" }],
+        }),
+        lesson(6, "2026-11-05T04:00:00Z", 1, 0, { siw_mark: 90 }), // a self-study mark only
+      ],
+    }),
+    9003: subject("Game Theory MATH303", admit(0, 0, 8, 8)), // another department's course, not our ECON315
+    9004: subject("Principles of Management", admit(5, 3, 0, 2, { admit: 0 })),
   },
+  calendar_ratings: [calendar(900)],
+  load_controls: [{ semester_calendar_id: 1, id: 1, date: 1, name: "Midterm", subject_control_id: 5, load_id: 1, type: 1, intermediate_control_id: 1, final_control_type: 0 }],
+  settings: { extend_limit_absence: 0 },
 };
+// A finished semester.
+const OLD_GRADEBOOK = {
+  resultSubjects: {
+    7001: subject("Introduction to Programming", admit(1, 0, 9, 9), {
+      average: [mark(88, 800)], rating: [mark(90, 800)], rd: mark(89, null), e: mark(91, null),
+      final_grade: { mark: 90, subject_id: 1, positive_status: true },
+    }),
+    7002: subject("Calculus 1", admit(3, 1, 6, 7), {
+      average: [mark(60, 800)], rating: [mark(62, 800)], rd: mark(62, null), e: mark(70, null),
+      final_grade: { mark: 66.8, subject_id: 1, positive_status: true },
+    }),
+  },
+  calendar_ratings: [calendar(800)], load_controls: [], settings: { extend_limit_absence: 0 },
+};
+const SETTINGS = { is_ratings: 1, is_siw: 0, semester_id: 405, is_rk_average: 1, count_valid_absences: 0 };
 
 test("login sends email and pass straight to Hero and returns the token", async () => {
   const { fetchFn, calls } = fakeHero({ "/users/login": [200, { token: "tok-123" }] });
@@ -77,68 +156,149 @@ test("login errors say what went wrong", async () => {
   assert.deepEqual(await kind([403, { message: "Your account is blocked." }]), ["error", "Your account is blocked."]);
 });
 
-test("pickSemester: current first, then the one going on, then the latest", () => {
-  assert.equal(pickSemester(SEMESTERS, NOW).semester_id, 502);
-  const noFlag = SEMESTERS.map((s) => ({ ...s, current: 0 }));
-  assert.equal(pickSemester(noFlag, NOW).semester_id, 502);
-  assert.equal(pickSemester(noFlag, Date.parse("2026-07-01")).semester_id, 502); // between: latest start
-  assert.equal(pickSemester([], NOW), null);
-  assert.throws(() => pickSemester({ items: [] }, NOW), (e) => e.kind === "format");
+test("semesters: newest first, without hidden ones, and the one going on now opens first", () => {
+  const list = semesterList(SEMESTERS);
+  assert.deepEqual(list.map((s) => s.name), ["FALL 2026", "SPRING 2026", "FALL 2025", "SPRING 2025", "FALL 2024"]);
+  assert.deepEqual(list[0], { id: "405", key: "75", name: "FALL 2026", start: sec("2026-09-01"), end: sec("2027-01-13"), open: true, current: false });
+  // Hero lists FALL 2024 first; the app opens the semester going on now.
+  assert.equal(currentSemester(list, NOW).id, "405");
+  assert.equal(currentSemester(list, Date.parse("2025-03-10")).id, "402");
+  // Between two semesters: the latest that has started.
+  assert.equal(currentSemester(list, Date.parse("2026-07-01")).id, "404");
+  // Before any: the open one.
+  assert.equal(currentSemester(list, Date.parse("2020-01-01")).id, "405");
+  // Hero sites with begin_date, end_date and a `current` flag.
+  const other = semesterList([
+    { semester_id: 7, semester_name: "A", status: 2, current: 0, begin_date: sec("2026-01-01"), end_date: sec("2026-05-01") },
+    { semester_id: 8, semester_name: "B", status: 2, current: 1, begin_date: sec("2026-09-01"), end_date: sec("2027-01-01") },
+  ]);
+  assert.equal(currentSemester(other, Date.parse("2026-03-01")).id, "8");
+  assert.equal(currentSemester([], NOW), null);
+  assert.throws(() => semesterList({ items: [] }), (e) => e.kind === "format");
 });
 
-test("readAttendance counts absences the way Hero does and matches our courses", () => {
-  const list = readAttendance(GRADEBOOK);
+test("termOf reads the term from a semester's name", () => {
+  assert.equal(termOf("FALL 2026"), "fall 2026");
+  assert.equal(termOf("Fall 2026"), termOf("2026-2027 Fall"));
+  assert.equal(termOf("Spring 2027"), "spring 2027");
+  assert.equal(termOf("Semester 5"), null);
+});
+
+test("readGradebook: attendance, grades and the lessons worth listing", () => {
+  const list = readGradebook(GRADEBOOK);
   assert.deepEqual(list.map((s) => [s.name, s.course, s.used, s.unexcused, s.left]), [
     ["Game Theory for Economics", "gt", 2, 1, 6],
     ["Principles of Management", "mgt", 5, 3, 0],
-    ["Game Theory", null, 0, 0, 8], // MATH303 is not our ECON315
+    ["Game Theory MATH303", null, 0, 0, 8], // MATH303 is not our ECON315
     ["Physical Education", null, 1, 0, 7],
   ]);
+  const gt = list[0];
+  assert.deepEqual(gt.grades, {
+    periods: [{ average: 78.5, selfStudy: null, midterm: 81, rating: 79.4 }],
+    admission: null, admitted: true, exam: null, retake: null, final: null, passed: false,
+  });
+  assert.equal(list[1].grades.admitted, false);
+  // Newest first; a present lesson without a mark is left out; an absence has no mark.
+  assert.deepEqual(gt.lessons.map((l) => [l.status, l.mark, l.control, l.selfStudy]), [
+    [1, null, null, 90],
+    [2, 72, "Midterm exam", null],
+    [4, null, null, null],
+    [3, null, null, null],
+    [1, 85, null, null],
+  ]);
+  assert.equal(gt.lessons[1].at, sec("2026-10-29T04:00:00Z"));
+  assert.equal(gt.lessons[1].name, "Seminar");
   // When the semester counts only unexcused absences (and the subject says so).
   const strict = structuredClone(GRADEBOOK);
   strict.settings.extend_limit_absence = "1";
   strict.resultSubjects[9004].admit.extend_absence = "0";
-  assert.equal(readAttendance(strict).find((s) => s.course === "mgt").left, 2);
-  assert.throws(() => readAttendance({ data: [] }), (e) => e.kind === "format");
+  assert.equal(readGradebook(strict).find((s) => s.course === "mgt").left, 2);
+  assert.throws(() => readGradebook({ data: [] }), (e) => e.kind === "format");
 });
 
-test("heroAttendance asks for the current semester's gradebook with the token", async () => {
+test("readGradebook: a finished semester, and our courses only in our term", () => {
+  const [calc, intro] = readGradebook(OLD_GRADEBOOK, { ours: false });
+  assert.equal(intro.course, null);
+  assert.equal(calc.name, "Calculus 1");
+  assert.deepEqual(intro.grades, {
+    periods: [{ average: 88, selfStudy: null, midterm: null, rating: 90 }],
+    admission: 89, admitted: true, exam: 91, retake: null, final: 90, passed: true,
+  });
+  // Matched by keywords, "Introduction to Programming" would pass for Programming 2.
+  assert.equal(readGradebook(OLD_GRADEBOOK).find((s) => s.name === intro.name).course, "cp2");
+});
+
+test("marks are matched to their rating period by rating_id", () => {
+  const book = structuredClone(GRADEBOOK);
+  book.calendar_ratings = [calendar(900), calendar(901)];
+  book.resultSubjects[9002].rating = [mark(70, 901), mark(60, 900)];
+  book.resultSubjects[9002].average = [mark(65, 900)];
+  const gt = readGradebook(book).find((s) => s.course === "gt");
+  assert.deepEqual(gt.grades.periods.map((p) => [p.average, p.rating]), [[65, 60], [null, 70]]);
+});
+
+test("columnsOf reads which columns the semester uses", () => {
+  assert.deepEqual(columnsOf(SETTINGS), { selfStudy: false, midterm: true, rating: true });
+  assert.equal(columnsOf(null), null);
+  assert.equal(columnsOf({ message: "Not found" }), null);
+});
+
+test("heroSemesters and heroGradebook ask Hero with the token", async () => {
   const { fetchFn, calls } = fakeHero({
     "/gradebook/semesters-list": [200, SEMESTERS],
-    "/gradebook/gradebook-data?semester_id=502": [200, GRADEBOOK],
+    "/gradebook/gradebook-data?semester_id=405": [200, GRADEBOOK],
+    "/gradebook/semester-settings?id=75": [200, SETTINGS],
   });
-  const att = await heroAttendance("tok-123", { fetchFn, now: NOW });
-  assert.equal(att.semester, "Fall 2026");
-  assert.equal(att.subjects.length, 4);
-  assert.equal(att.at, NOW);
-  assert.ok(att.raw.semesters && att.raw.gradebook);
+  const { semesters, raw } = await heroSemesters("tok-123", { fetchFn });
+  assert.equal(semesters.length, 5);
+  assert.deepEqual(raw, SEMESTERS);
+  const book = await heroGradebook("tok-123", currentSemester(semesters, NOW), { fetchFn });
+  assert.equal(book.subjects.length, 4);
+  assert.deepEqual(book.columns, { selfStudy: false, midterm: true, rating: true });
+  assert.ok(book.raw.gradebook.resultSubjects && book.raw.settings);
+  assert.equal(calls.length, 3);
   assert.ok(calls.every((c) => c.headers.Authorization === "Bearer tok-123" && c.method === "GET"));
+});
+
+test("the grades still show when the semester's settings can't be read", async () => {
+  const { fetchFn } = fakeHero({
+    "/gradebook/gradebook-data?semester_id=401": [200, OLD_GRADEBOOK],
+    "/gradebook/semester-settings?id=71": [500, { message: "Internal error" }],
+  });
+  const book = await heroGradebook("tok", { id: "401", key: "71", name: "FALL 2024" }, { fetchFn, ours: false });
+  assert.equal(book.columns, null);
+  assert.equal(book.subjects[1].grades.final, 90);
 });
 
 test("an expired login and an unknown format are reported", async () => {
   const expired = fakeHero({ "/gradebook/semesters-list": [401, { message: "Unauthorized" }] });
-  await assert.rejects(heroAttendance("old", { fetchFn: expired.fetchFn, now: NOW }), (e) => e.kind === "expired");
-  const odd = fakeHero({
-    "/gradebook/semesters-list": [200, SEMESTERS],
-    "/gradebook/gradebook-data?semester_id=502": [200, { subjects: [] }],
+  await assert.rejects(heroSemesters("old", { fetchFn: expired.fetchFn }), (e) => e.kind === "expired");
+  const expiredBook = fakeHero({
+    "/gradebook/gradebook-data?semester_id=405": [401, { message: "Unauthorized" }],
+    "/gradebook/semester-settings?id=75": [401, { message: "Unauthorized" }],
   });
-  await assert.rejects(heroAttendance("tok", { fetchFn: odd.fetchFn, now: NOW }), (e) => e.kind === "format" && Array.isArray(e.raw.gradebook.subjects));
+  await assert.rejects(heroGradebook("old", { id: "405", key: "75" }, { fetchFn: expiredBook.fetchFn }), (e) => e.kind === "expired");
+  const odd = fakeHero({
+    "/gradebook/semesters-list": [200, { list: [] }],
+    "/gradebook/gradebook-data?semester_id=405": [200, { subjects: [] }],
+  });
+  await assert.rejects(heroSemesters("tok", { fetchFn: odd.fetchFn }), (e) => e.kind === "format" && Array.isArray(e.raw.semesters.list));
+  await assert.rejects(heroGradebook("tok", { id: "405", key: null }, { fetchFn: odd.fetchFn }),
+    (e) => e.kind === "format" && Array.isArray(e.raw.gradebook.subjects));
 });
 
 test("dataLayout keeps the shape and hides every value", () => {
-  const layout = dataLayout({ semesters: SEMESTERS, gradebook: GRADEBOOK });
+  const layout = dataLayout({ semesters: SEMESTERS, gradebook: GRADEBOOK, settings: SETTINGS });
   const text = JSON.stringify(layout);
-  for (const secret of ["Fall 2026", "Game Theory", "ECON315", "502", "tok"]) assert.ok(!text.includes(secret), secret);
+  for (const secret of ["FALL 2026", "Game Theory", "Teacher", "Seminar", "405", "78.5", "a.png"]) assert.ok(!text.includes(secret), secret);
   assert.equal(layout.semesters[0].semester_name, "text");
-  assert.equal(layout.semesters[0].current, "number");
-  assert.equal(layout.semesters[1], "…and 2 more");
+  assert.equal(layout.semesters[0].study_start, "number");
+  assert.equal(layout.semesters[1], "…and 5 more");
   assert.deepEqual(Object.keys(layout.gradebook.resultSubjects), ["<id>", "…"]);
-  assert.equal(layout.gradebook.resultSubjects["<id>"].admit.absence_count_all, "number as text");
-  assert.equal(layout.gradebook.resultSubjects["<id>"].subject.name, "text");
-  assert.deepEqual(layout.gradebook.calendar_ratings, []);
-  assert.deepEqual(dataLayout({ a: true, b: null, c: "" }), { a: "boolean", b: null, c: "" });
-  // Keys that aren't field names can hold data (dates, names): hidden too.
-  const keyed = dataLayout({ total: 3, "2026-09-01": { mark: "A" }, "Jane Doe": { mark: "B" } });
-  assert.deepEqual(keyed, { total: "number", "<key>": { mark: "text" }, "…": "2 entries" });
-  assert.deepEqual(dataLayout({ 77: { x: 1 } }), { "<id>": { x: "number" } });
+  const first = layout.gradebook.resultSubjects["<id>"];
+  assert.equal(first.admit.absence_count_all, "number");
+  assert.equal(first.subject.name, "text");
+  assert.deepEqual(first.subject.employee, { "<id>": "text", "…": "2 entries" });
+  assert.deepEqual(first.subject.imagesUrls, { original: "text", "<key>": "text", "…": "2 entries" });
+  assert.deepEqual(dataLayout({ a: true, b: null, c: "", d: "12.5" }), { a: "boolean", b: null, c: "", d: "number as text" });
 });
