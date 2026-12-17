@@ -5,6 +5,12 @@ Newest first. Each entry links to its pull request.
 
 ## 2026-12-17
 
+### Added
+- **Attendance from Hero, in testing** ([#17](https://github.com/NoneGS1/econ315-simplecalculator/pull/17)): the Grades tab can connect to Hero, the university's platform, and show the absences you've used and have left in each course. The badge turns amber when 2 or fewer are left, and red when none are.
+  - The app logs in to Hero from your phone. Your password isn't saved, and Hero's login stays only on your phone. Nothing from Hero goes through the bot's server.
+  - **Disconnect** removes the login from your phone.
+  - For now, only group admins and a few testers see it.
+
 ### Changed
 - **Collapsible materials** ([#16](https://github.com/NoneGS1/econ315-simplecalculator/pull/16)): the Materials tab shows one card per course with its code and number of links. Tap a course to open or close it. The app remembers which ones you left open.
 
