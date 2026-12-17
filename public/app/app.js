@@ -5,7 +5,9 @@
 
 import { fmt } from "/calc.js";
 import { COURSES, GRADES, TERM, courseFor, courseTotal, finalNeeded, gpa, letterFor } from "/courses.js";
-import { ATTENDANCE, HeroError, currentSemester, dataLayout, heroGradebook, heroLogin, heroSemesters, termOf } from "/hero.js";
+import {
+  ATTENDANCE, HeroError, admissionOf, currentSemester, dataLayout, examNeeded, heroGradebook, heroLogin, heroSemesters, termOf,
+} from "/hero.js";
 
 // ---- Telegram ---------------------------------------------------------------
 const tg = window.Telegram?.WebApp;
@@ -268,7 +270,7 @@ function groupDeadlines(list, tz, now = Date.now()) {
 // talks to Hero straight from this phone (see /hero.js). The password is never
 // saved; Hero's login token and the grades last read stay on this phone only.
 const HERO_KEY = "hero-v1"; // { token, email }
-const HERO_CACHE_KEY = "hero-cache-v2"; // { semesters, listAt, books: { [semester id]: { subjects, columns, at } } }
+const HERO_CACHE_KEY = "hero-cache-v3"; // { semesters, listAt, books: { [semester id]: { subjects, columns, at } } }
 const HERO_TAB_KEY = "hero-tab-v1"; // true while the server lets this user see the tab
 const HERO_FRESH = 10 * 60e3; // a semester's grades are read again after this long
 const HERO_LIST_FRESH = 6 * 3600e3; // the list of semesters rarely changes
@@ -288,7 +290,7 @@ const writeJson = (key, value) => {
     else localStorage.setItem(key, JSON.stringify(value));
   } catch {}
 };
-writeJson("hero-attendance-v1", null); // left by the first version
+for (const old of ["hero-attendance-v1", "hero-cache-v2"]) writeJson(old, null); // left by earlier versions
 
 const heroCache = (c) => ({
   semesters: Array.isArray(c?.semesters) ? c.semesters : [],
@@ -307,7 +309,6 @@ const hero = {
   error: null, // { message, kind }
   form: false, // the Connect form is open
   connecting: false, // logging in
-  open: new Set(), // subjects opened, as "<semester id>:<name>"
   raw: null, // Hero's last answers, kept in memory for "Copy data layout"
   layout: null, // the layout text, when the clipboard isn't available
   copied: false,
@@ -338,8 +339,8 @@ function setHeroAllowed(r) {
   if (typeof r?.hero !== "boolean" || r.hero === heroAllowed) return;
   heroAllowed = r.hero;
   writeJson(HERO_TAB_KEY, heroAllowed || null);
-  if (!heroAllowed && nav.tab === "hero") go({ tab: "grades", course: null });
-  else if (heroAllowed && wanted && nav.tab === "grades" && !nav.course) go({ tab: "hero", course: null });
+  if (!heroAllowed && nav.tab === "hero") go({ tab: "grades", course: null, subject: null });
+  else if (heroAllowed && wanted && nav.tab === "grades" && !inDetail()) go({ tab: "hero", course: null, subject: null });
   else renderTabbar();
 }
 
@@ -355,13 +356,11 @@ const markPill = (mark) => {
   return `<span class="pill ${l ? `g-${family(l.letter)}` : "empty"}"><b>${fmt(mark)}</b></span>`;
 };
 
-// How many absences are left: green, amber at 2 or fewer, red at none.
+// How close a course is to its absence limit: ok, warn (2 or fewer left), bad (none left).
+const absenceLevel = (left) => (left === null ? "none" : left <= 0 ? "bad" : left <= 2 ? "warn" : "ok");
 function leftBadge(s) {
-  const [label, level] = s.left === null ? ["–", "none"]
-    : s.left < 0 ? [`${-s.left} over`, "bad"]
-      : s.left === 0 ? ["None left", "bad"]
-        : [`${s.left} left`, s.left <= 2 ? "warn" : "ok"];
-  return `<span class="left ${level}">${esc(label)}</span>`;
+  const label = s.left === null ? "–" : s.left < 0 ? `${-s.left} over` : s.left === 0 ? "None left" : `${s.left} left`;
+  return `<span class="left ${absenceLevel(s.left)}">${esc(label)}</span>`;
 }
 
 // The grade that says most about a course so far: the final grade, else the
@@ -369,7 +368,7 @@ function leftBadge(s) {
 function headline(g, columns) {
   if (g.final !== null) return { text: `Final grade ${fmt(g.final)}`, letter: gradeLetter(g.final) };
   if (g.exam !== null) return { text: `Exam ${fmt(g.exam)}` };
-  if (g.admission !== null) return { text: `Admission rating ${fmt(g.admission)}` };
+  if (g.admission !== null) return { text: `Admission ${fmt(g.admission)}` };
   for (const p of [...g.periods].reverse()) {
     if (p.rating !== null && (!columns || columns.rating)) return { text: `Rating ${fmt(p.rating)}` };
     if (p.average !== null) return { text: `Average ${fmt(p.average)}` };
@@ -377,81 +376,42 @@ function headline(g, columns) {
   return { text: "No grades yet" };
 }
 
-function markCell(label, value, { letter = false } = {}) {
-  const l = letter ? gradeLetter(value) : null;
-  const text = value === null ? "–" : typeof value === "number" ? fmt(value) : value;
-  return `<div class="hm${l ? ` g-${family(l.letter)}` : ""}"><small>${esc(label)}</small><b>${esc(text)}${l ? ` <i>${l.letter}</i>` : ""}</b></div>`;
+// "4 absences · 6 left", what's left in amber or red when it's 2 or fewer.
+// Finished courses leave out what's left.
+function absenceLine(s, finished) {
+  if (s.used === null) return "";
+  const text = `<span class="nw">${esc(s.used === 0 ? "No absences" : pluralize(s.used, "absence"))}</span>`;
+  if (finished || s.left === null) return text;
+  const left = s.left < 0 ? `${-s.left} over the limit` : s.left === 0 ? "none left" : `${s.left} left`;
+  return `${text} · <span class="lv nw ${absenceLevel(s.left)}">${esc(left)}</span>`;
 }
 
-// Hero's grade columns for one course. Self-study, midterms and ratings show
-// when the semester uses them (or, if that's unknown, when they have marks).
-function marksGrid(g, columns) {
-  const shown = (key, value) => (columns ? columns[key] : value !== null);
-  const cells = [];
-  g.periods.forEach((p, i) => {
-    const n = g.periods.length > 1 ? ` ${i + 1}` : "";
-    cells.push(markCell(`Average${n}`, p.average));
-    if (shown("selfStudy", p.selfStudy)) cells.push(markCell(`Self-study${n}`, p.selfStudy));
-    if (shown("midterm", p.midterm)) cells.push(markCell(`Midterm${n}`, p.midterm));
-    if (shown("rating", p.rating)) cells.push(markCell(`Rating${n}`, p.rating));
-  });
-  cells.push(markCell("Admission rating", g.admission));
-  if (g.admitted !== null) cells.push(markCell("Exam admission", g.admitted ? "Yes" : "No"));
-  cells.push(markCell("Exam", g.exam));
-  if (g.retake !== null) cells.push(markCell("Retake", g.retake));
-  cells.push(markCell("Final grade", g.final, { letter: true }));
-  return `<div class="hero-marks">${cells.join("")}</div>`;
+// Before the exam: the grade above the one the admission rating is at, and
+// the exam score it needs (like "Next grade" on the Grades tab).
+function nextNeed(g) {
+  if (g.admission === null || g.exam !== null || g.retake !== null || g.final !== null) return null;
+  const i = GRADES.indexOf(letterFor(g.admission));
+  const next = GRADES[Math.max(0, i - 1)];
+  return { next, need: examNeeded(g.admission, next.min) };
 }
 
-const LESSON_STATUS = {
-  [ATTENDANCE.late]: ["Late", "warn"],
-  [ATTENDANCE.absent]: ["Absent", "bad"],
-  [ATTENDANCE.excused]: ["Excused", "none"],
-};
+const subjectKey = (sem, s) => `${sem.id}:${s.name}`;
 
-// A lesson with a mark, or one the student was late for or missed.
-function lessonRow(l) {
-  const at = l.at ? l.at * 1000 : null;
-  const [status, level] = LESSON_STATUS[l.status] ?? ["", ""];
-  const when = at ? `${fmtIn(HERO_TZ, { weekday: "short" }).format(at)}, ${fmtIn(HERO_TZ, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(at)}` : "";
-  const sub = [
-    l.control && l.name ? l.name : null,
-    when,
-    l.selfStudy !== null ? `Self-study ${fmt(l.selfStudy)}` : null,
-    l.homework !== null ? `Homework ${fmt(l.homework)}` : null,
-    l.mark !== null && status ? status : null,
-  ].filter(Boolean).join(" · ");
-  const right = l.mark !== null ? markPill(l.mark) : status ? `<span class="left ${level}">${status}</span>` : "";
-  return `<div class="row static">
-      <div class="due"><b>${at ? fmtIn(HERO_TZ, { day: "numeric" }).format(at) : "–"}</b><small>${at ? fmtIn(HERO_TZ, { month: "short" }).format(at) : ""}</small></div>
-      <div class="body"><div class="t">${esc(l.control ?? l.name ?? "Class")}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ""}</div>
-      ${right}</div>`;
-}
-
-const LESSONS_SHOWN = 8;
-function lessonList(lessons) {
-  if (!lessons.length) return '<p class="hero-none">No marks or missed classes in Hero yet.</p>';
-  const rows = lessons.map(lessonRow);
-  const more = rows.length - LESSONS_SHOWN;
-  return `<div class="lessons">${rows.slice(0, LESSONS_SHOWN).join("")}${more > 0
-    ? `<details class="more"><summary>Show ${more} more</summary>${rows.slice(LESSONS_SHOWN).join("")}</details>`
-    : ""}</div>`;
-}
-
-// One course: its grade and absences; tap to see every mark and missed class.
-function subjectFold(s, sem, columns) {
-  const key = `${sem.id}:${s.name}`;
+// One course in the list; tap it to open its page.
+function subjectRow(s, sem, columns) {
   const c = s.course ? courseById(s.course) : null;
   const head = headline(s.grades, columns);
-  const lead = head.letter ? badge(head.letter.letter, "sm") : `<div class="tile emoji">${c ? c.emoji : "📘"}</div>`;
-  const absences = s.used === null ? "" : s.used === 0 ? "No absences"
-    : pluralize(s.used, "absence") + (s.unexcused ? ` · ${s.unexcused} unexcused` : "");
-  return `<details class="card list icons fold hfold" data-hfold="${esc(key)}"${hero.open.has(key) ? " open" : ""}>
-      <summary class="row">${lead}
-        <div class="body"><div class="t">${esc(c ? c.short : s.name)}</div><div class="s">${esc(head.text)}</div>${absences ? `<div class="s">${esc(absences)}</div>` : ""}</div>
-        ${leftBadge(s)}${chevron}</summary>
-      <div class="fold-body">${marksGrid(s.grades, columns)}${lessonList(s.lessons)}</div>
-    </details>`;
+  const lead = head.letter ? badge(head.letter.letter) : `<div class="badge emoji" aria-hidden="true">${c ? c.emoji : "📘"}</div>`;
+  const n = nextNeed(s.grades);
+  const next = !n ? ""
+    : `<div class="next">${n.need === null ? `<small>${n.next.letter}</small><span class="muted">out of reach</span>`
+      : n.need === 0 ? `<small>${n.next.letter}</small><span class="muted">any score</span>`
+        : `<small>${n.next.letter} needs</small><b>${n.need}</b>`}</div>`;
+  const absences = absenceLine(s, s.grades.final !== null);
+  return `<button class="row course" data-subject="${esc(subjectKey(sem, s))}">
+      ${lead}
+      <div class="body"><div class="t">${esc(c ? c.short : s.name)}</div><div class="s">${esc(head.text)}</div>${absences ? `<div class="s">${absences}</div>` : ""}</div>
+      ${next}${chevron}</button>`;
 }
 
 function heroForm() {
@@ -491,7 +451,16 @@ function heroPage() {
     .map((s) => `<option value="${esc(s.id)}"${s.id === sem.id ? " selected" : ""}>${esc(s.name)}${s.id === now?.id ? " · now" : ""}</option>`)
     .join("")}</select></div>` : "";
   let body = "";
-  if (book?.subjects?.length) body = `<div class="folds">${book.subjects.map((s) => subjectFold(s, sem, book.columns)).join("")}</div>`;
+  if (book?.subjects?.length) {
+    // In our term, our courses first, then the rest (languages and the like).
+    const mine = isOurTerm(sem) ? book.subjects.filter((s) => s.course) : [];
+    const rest = book.subjects.filter((s) => !mine.includes(s));
+    const group = (title, list) => (list.length
+      ? `<h2 class="section-head">${title}${list.some((s) => nextNeed(s.grades)) ? '<span class="aside">Next grade</span>' : ""}</h2>
+        <section class="card list badges hsubjects">${list.map((s) => subjectRow(s, sem, book.columns)).join("")}</section>`
+      : "");
+    body = mine.length ? group("Your courses", mine) + group("Other subjects", rest) : group("Courses", rest);
+  }
   else if (book) body = `<p class="note flat">Hero has no courses in your ${esc(sem.name)} gradebook.</p>`;
   else if (busy) body = skeleton;
   else if (hero.cache.listAt && !hero.cache.semesters.length) body = '<p class="note flat">Hero has no semesters in your gradebook yet.</p>';
@@ -514,6 +483,173 @@ function renderHero() {
   view.innerHTML = '<div id="hero"></div>';
   paintHero();
   loadHero();
+}
+
+// ---- one Hero course: its own page ---------------------------------------------------
+function findHeroSubject(key) {
+  const at = String(key ?? "").indexOf(":");
+  if (at < 0) return null;
+  const id = key.slice(0, at);
+  const book = hero.cache.books[id];
+  const s = book?.subjects?.find((x) => x.name === key.slice(at + 1));
+  return s ? { sem: hero.cache.semesters.find((x) => x.id === id) ?? { id, name: "" }, book, s } : null;
+}
+
+const heroTime = (at) => fmtIn(HERO_TZ, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(at * 1000);
+const heroWeekday = (at) => fmtIn(HERO_TZ, { weekday: "short" }).format(at * 1000);
+const dayCol = (at) => `<div class="day">${at
+  ? `<b>${fmtIn(HERO_TZ, { day: "numeric" }).format(at * 1000)}</b><small>${fmtIn(HERO_TZ, { month: "short" }).format(at * 1000)}</small>`
+  : "<b>–</b>"}</div>`;
+
+// Long lists show their first rows, and the rest behind "Show N more".
+function rowsWithMore(rows, shown) {
+  if (rows.length <= shown + 1) return rows.join("");
+  return `${rows.slice(0, shown).join("")}<details class="more"><summary>Show ${rows.length - shown} more</summary>${rows.slice(shown).join("")}</details>`;
+}
+
+// Admission rating + exam = final grade, in three tiles.
+function equation(g) {
+  if (g.admission === null && g.exam === null && g.retake === null && g.final === null) return "";
+  const l = gradeLetter(g.final);
+  const term = (label, value, note, cls = "") =>
+    `<div class="term${value === null ? " unknown" : ""}${cls}"><small>${label}</small><b>${value === null ? "?" : fmt(value)}</b><i>${note}</i></div>`;
+  return `<div class="eq" role="group" aria-label="Final grade: 60% admission rating and 40% exam">
+      ${term("Admission", g.admission, "60%")}<span class="op">+</span>
+      ${term(g.retake !== null ? "Retake" : "Exam", g.retake ?? g.exam, "40%")}<span class="op">=</span>
+      ${term("Final", g.final, l ? l.letter : "&nbsp;", l ? ` total g-${family(l.letter)}` : "")}
+    </div>`;
+}
+
+// Hero's other columns, those with a mark: the average of the lesson marks,
+// self-study, the midterm and the rating of each rating period.
+const COLUMNS = [["average", "Average"], ["selfStudy", "Self-study"], ["midterm", "Midterm"], ["rating", "Rating"]];
+function breakdown(g) {
+  const many = g.periods.length > 1;
+  const rows = g.periods.flatMap((p, i) => COLUMNS.filter(([key]) => p[key] !== null)
+    .map(([key, label]) => [many ? `${label}, period ${i + 1}` : label, p[key]]));
+  if (g.retake !== null && g.exam !== null) rows.push(["Exam, first try", g.exam]);
+  return rows.length ? `<div class="kv">${rows.map(([k, v]) => `<div><span>${esc(k)}</span><b>${fmt(v)}</b></div>`).join("")}</div>` : "";
+}
+
+// Before the exam: the lowest exam score for each grade.
+function examCard(g, columns) {
+  if (g.exam !== null || g.retake !== null || g.final !== null) return "";
+  const basis = admissionOf(g, columns);
+  if (!basis) return "";
+  const chips = GRADES.filter((x) => x.letter !== "F").map((x) => {
+    const need = examNeeded(basis.value, x.min);
+    const [value, cls, says] = need === null ? ["✕", " off", "out of reach"]
+      : need === 0 ? ["✓", " ok", "any score"] : [need, "", `${need} or more`];
+    return `<div class="nchip g-${family(x.letter)}${cls}" role="listitem" aria-label="${x.letter}: ${says}"><span>${x.letter}</span><b>${value}</b></div>`;
+  }).join("");
+  const admitted = basis.estimated || g.admitted === null ? ""
+    : g.admitted ? '<p class="adm ok">✓ Admitted to the exam</p>'
+      : '<p class="adm bad">Hero shows you as not admitted to this exam.</p>';
+  const from = basis.estimated ? `Hero hasn't set your admission rating yet, so this uses your rating so far, ${fmt(basis.value)}. ` : "";
+  return `<h2 class="section-head">Exam needed<span class="aside">For each grade</span></h2>
+    <section class="card">${admitted}<div class="needs-grid" role="list">${chips}</div></section>
+    <p class="note">${esc(from)}Final grade = 60% admission rating + 40% exam. ✓: any score will do. ✕: out of reach, even with 100.</p>`;
+}
+
+const MISSED = {
+  [ATTENDANCE.late]: ["Late", "warn"],
+  [ATTENDANCE.absent]: ["Absent", "bad"],
+  [ATTENDANCE.excused]: ["Excused", "none"],
+};
+
+// "Lecture № 27" and "Lecture № 28" → "Lecture № 27, 28".
+function joinLessons(names) {
+  const parts = names.map((n) => /^(.*?\S)\s*(№|#|No\.)?\s*(\d+)$/i.exec(n ?? ""));
+  if (parts.length > 1 && parts.every((m) => m && m[1] === parts[0][1] && m[2] === parts[0][2])) {
+    return `${parts[0][1]}${parts[0][2] ? ` ${parts[0][2]}` : ""} ${parts.map((m) => m[3]).join(", ")}`;
+  }
+  return [...new Set(names.filter(Boolean))].join(", ") || "Class";
+}
+
+// Classes the student was late for or missed: one row per day (and kind), newest first.
+function missedDays(lessons) {
+  const days = new Map();
+  for (const l of lessons) {
+    if (!MISSED[l.status]) continue;
+    const key = `${l.at ? dayKey(HERO_TZ, l.at * 1000) : "?"}:${l.status}`;
+    if (!days.has(key)) days.set(key, { at: l.at, status: l.status, lessons: [] });
+    days.get(key).lessons.push(l);
+  }
+  return [...days.values()];
+}
+
+function missedRow(d) {
+  const lessons = [...d.lessons].sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
+  const [label, level] = MISSED[d.status];
+  const times = lessons.filter((l) => l.at).map((l) => heroTime(l.at)).join(", ");
+  const sub = [d.at ? heroWeekday(d.at) : "", times].filter(Boolean).join(" · ");
+  return `<div class="row static">${dayCol(d.at)}
+      <div class="body"><div class="t">${esc(joinLessons(lessons.map((l) => l.control ?? l.name)))}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ""}</div>
+      <span class="st ${level}">${label}</span></div>`;
+}
+
+// Absences against the limit, then the days with missed classes.
+function attendanceCard(s) {
+  const head = '<h2 class="section-head">Attendance</h2>';
+  const days = missedDays(s.lessons);
+  if (s.used === null && !days.length) return `${head}<section class="card"><p class="hero-none">No attendance in Hero yet.</p></section>`;
+  const used = s.used ?? 0;
+  const limit = s.limit ?? null;
+  const counted = s.counted ?? used;
+  const fill = limit === null ? null : limit === 0 ? 1 : Math.min(1, counted / limit);
+  const late = s.lessons.filter((l) => l.status === ATTENDANCE.late).length;
+  const sub = [
+    s.unexcused ? `${s.unexcused} unexcused` : null,
+    late ? `${late} late` : null,
+    limit === null ? null : `${limit}${s.onlyUnexcused ? " unexcused" : ""} allowed`,
+  ].filter(Boolean).join(" · ");
+  return `${head}<section class="card list hlist">
+      <div class="att">
+        <div class="att-top"><div class="att-n"><b>${used}</b><span>${used === 1 ? "absence" : "absences"}</span></div>${s.left === null ? "" : leftBadge(s)}</div>
+        ${fill === null ? "" : `<div class="meter ${absenceLevel(s.left)}" role="img" aria-label="${counted} of ${limit} allowed absences"><i style="width:${(fill * 100).toFixed(1)}%"></i></div>`}
+        ${sub ? `<div class="att-sub">${esc(sub)}</div>` : ""}
+      </div>${rowsWithMore(days.map(missedRow), 4)}</section>`;
+}
+
+// A lesson with a mark (or only a self-study or homework mark).
+function markRow(l) {
+  const [mark, kind] = l.mark !== null ? [l.mark, null] : l.selfStudy !== null ? [l.selfStudy, "Self-study"] : [l.homework, "Homework"];
+  const sub = [
+    kind,
+    l.control && l.name && l.name !== l.control ? l.name : null,
+    l.at ? `${heroWeekday(l.at)} · ${heroTime(l.at)}` : null,
+    l.mark !== null && l.selfStudy !== null ? `Self-study ${fmt(l.selfStudy)}` : null,
+    kind !== "Homework" && l.homework !== null ? `Homework ${fmt(l.homework)}` : null,
+    MISSED[l.status]?.[0] ?? null,
+  ].filter(Boolean).join(" · ");
+  return `<div class="row static">${dayCol(l.at)}
+      <div class="body"><div class="t">${esc(l.control ?? l.name ?? "Class")}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ""}</div>
+      ${markPill(mark)}</div>`;
+}
+
+function marksCard(s) {
+  const marked = s.lessons.filter((l) => l.mark !== null || l.selfStudy !== null || l.homework !== null);
+  return `<h2 class="section-head">Marks${marked.length ? `<span class="aside">${pluralize(marked.length, "mark")}</span>` : ""}</h2>
+    <section class="card list hlist">${marked.length ? rowsWithMore(marked.map(markRow), 5) : '<p class="hero-none">No marks in Hero yet.</p>'}</section>`;
+}
+
+function renderHeroSubject({ sem, book, s }) {
+  const c = s.course ? courseById(s.course) : null;
+  const g = s.grades;
+  const l = gradeLetter(g.final);
+  const grade = equation(g) + breakdown(g);
+  view.innerHTML = `
+    <header class="topbar" id="topbar">
+      ${inTg ? "" : `<button class="back" data-action="back" aria-label="Back">${icon("back")}</button>`}
+      <div class="name"><b>${esc(c ? `${c.emoji} ${c.short}` : s.name)}</b><small>${esc([sem.name, c?.code].filter(Boolean).join(" · "))}</small></div>
+      ${l ? `<span class="pill g-${family(l.letter)}"><b>${l.letter}</b>${fmt(g.final)}</span>` : ""}
+    </header>
+    <h2 class="section-head">Grade</h2>
+    <section class="card hgrade">${grade || '<p class="hero-none">No grades in Hero yet.</p>'}</section>
+    ${examCard(g, book.columns)}
+    ${attendanceCard(s)}
+    ${marksCard(s)}
+    <p class="foot">From Hero ${ago(book.at)}</p>`;
 }
 
 // Reads the list of semesters (if it's old) and the chosen semester's
@@ -574,7 +710,6 @@ function forgetHero() {
   hero.login = null;
   hero.cache = heroCache(null);
   hero.pick = null;
-  hero.open.clear();
   hero.raw = null;
   hero.layout = null;
   hero.copied = false;
@@ -634,16 +769,6 @@ document.addEventListener("change", (e) => {
   paintHero();
   loadHero();
 });
-
-// Remember which courses are open while the page is redrawn.
-document.addEventListener("toggle", (e) => {
-  const key = e.target.dataset?.hfold;
-  if (!key || !e.target.matches("details.hfold")) return;
-  if (hero.open.has(key) === e.target.open) return;
-  if (e.target.open) hero.open.add(key);
-  else hero.open.delete(key);
-  haptic.select();
-}, true);
 
 document.addEventListener("submit", async (e) => {
   const form = e.target.closest("[data-form=hero]");
@@ -806,18 +931,22 @@ const TABS = [
 // The Hero tab shows only for those the server allows (see setHeroAllowed).
 const HERO_TAB = ["hero", "Hero", "gradebook"];
 const tabs = () => (heroAllowed ? [...TABS, HERO_TAB] : TABS);
-const nav = { tab: "grades", course: null };
+const nav = { tab: "grades", course: null, subject: null }; // subject: a Hero course ("<semester id>:<name>")
+// A course page (ours, or a Hero course): no tab bar, and a back button.
+function inDetail(n = nav) {
+  return !!(n.course || n.subject);
+}
 const scrollMemory = {};
 let soonCount = 0;
 
 function go(next) {
   const from = { ...nav };
-  if (!from.course) scrollMemory[from.tab] = scrollY;
+  if (!inDetail(from)) scrollMemory[from.tab] = scrollY;
   Object.assign(nav, next);
   render();
   // Coming back from a course returns to the same place in the list (again on
   // the next frame, once the deadlines below the list are back in place).
-  const y = from.course && !nav.course ? scrollMemory[nav.tab] ?? 0 : 0;
+  const y = inDetail(from) && !inDetail() ? scrollMemory[nav.tab] ?? 0 : 0;
   scrollTo(0, y);
   if (y) requestAnimationFrame(() => scrollTo(0, y));
 }
@@ -829,8 +958,11 @@ function render({ animate = true } = {}) {
     heroWanted = true;
   }
   const course = COURSES.find((c) => c.id === nav.course);
-  view.className = `view ${course ? "detail" : nav.tab}`;
+  const subject = nav.tab === "hero" && nav.subject ? findHeroSubject(nav.subject) : null;
+  if (!subject) nav.subject = null;
+  view.className = `view ${course || subject ? "detail" : nav.tab}`;
   if (course) renderCourse(course);
+  else if (subject) renderHeroSubject(subject);
   else if (nav.tab === "deadlines") renderDeadlines();
   else if (nav.tab === "materials") renderMaterials();
   else if (nav.tab === "hero") renderHero();
@@ -844,7 +976,7 @@ function render({ animate = true } = {}) {
 }
 
 function renderTabbar() {
-  tabbar.hidden = !!nav.course;
+  tabbar.hidden = inDetail();
   tabbar.innerHTML = tabs().map(([id, label, ic]) => `
     <button class="tab" data-tab="${id}"${nav.tab === id ? ' aria-current="page"' : ""}>
       ${icon(ic)}<span>${label}</span>
@@ -855,18 +987,18 @@ function renderTabbar() {
 tabbar.addEventListener("click", (e) => {
   const id = e.target.closest("[data-tab]")?.dataset.tab;
   if (!id) return;
-  if (id === nav.tab && !nav.course) return scrollTo({ top: 0, behavior: "smooth" });
+  if (id === nav.tab && !inDetail()) return scrollTo({ top: 0, behavior: "smooth" });
   haptic.select();
-  go({ tab: id, course: null });
+  go({ tab: id, course: null, subject: null });
 });
 
 // Telegram's back button (top left) leaves a course page; Android's back key too.
 function applyChrome() {
   if (!inTg) return;
-  if (can("6.1")) attempt(() => (nav.course ? tg.BackButton.show() : tg.BackButton.hide()));
+  if (can("6.1")) attempt(() => (inDetail() ? tg.BackButton.show() : tg.BackButton.hide()));
   if (can("7.10")) {
     const bar = tg.themeParams?.section_bg_color || tg.themeParams?.bg_color;
-    attempt(() => tg.setBottomBarColor(nav.course ? "secondary_bg_color" : bar || "bg_color"));
+    attempt(() => tg.setBottomBarColor(inDetail() ? "secondary_bg_color" : bar || "bg_color"));
   }
 }
 
@@ -880,7 +1012,7 @@ document.addEventListener("click", (e) => {
     return void attempt(() => (a.href.startsWith("https://t.me/") ? tg.openTelegramLink(a.href) : tg.openLink(a.href)));
   }
   const action = e.target.closest("[data-action]")?.dataset.action;
-  if (action === "back") go({ course: null });
+  if (action === "back") go({ course: null, subject: null });
   if (action === "home") attempt(() => tg.addToHomeScreen());
   if (action === "recheck") {
     haptic.tap();
@@ -895,12 +1027,17 @@ document.addEventListener("click", (e) => {
   const goTab = e.target.closest("[data-go-tab]")?.dataset.goTab;
   if (goTab) {
     haptic.select();
-    go({ tab: goTab, course: null });
+    go({ tab: goTab, course: null, subject: null });
   }
   const course = e.target.closest("[data-course]")?.dataset.course;
   if (course) {
     haptic.tap();
     go({ course });
+  }
+  const subject = e.target.closest("[data-subject]")?.dataset.subject;
+  if (subject) {
+    haptic.tap();
+    go({ subject });
   }
 });
 
@@ -1399,7 +1536,7 @@ if (inTg) {
   if (can("6.1")) {
     attempt(() => tg.setHeaderColor("secondary_bg_color"));
     attempt(() => tg.setBackgroundColor("secondary_bg_color"));
-    attempt(() => tg.BackButton.onClick(() => go({ course: null })));
+    attempt(() => tg.BackButton.onClick(() => go({ course: null, subject: null })));
   }
   attempt(() => tg.onEvent("themeChanged", () => {
     document.documentElement.dataset.scheme = tg.colorScheme === "dark" ? "dark" : "light";

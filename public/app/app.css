@@ -335,22 +335,83 @@ button { font: inherit; color: inherit; }
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238a8a8e' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 11px center / 15px;
   background-color: rgb(47 124 246 / .12); background-color: color-mix(in srgb, var(--accent) 13%, transparent); }
 .sem-pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.hfold .row .s + .s { margin-top: 0; }
-.hero-marks { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; padding: 12px 14px 14px 16px; }
-.hm { min-width: 0; padding: 8px 10px; border-radius: 10px; background: var(--bg); }
-.hm small { display: block; color: var(--hint); font-size: 11.5px; font-weight: 500; line-height: 1.25; }
-.hm b { display: block; margin-top: 3px; font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.hm[class*="g-"] b { color: var(--g); }
-.hm b i { font-style: normal; font-size: 14px; }
-.lessons { --inset: 80px; position: relative; border-top: .5px solid var(--sep); }
-.lessons .pill { flex: none; }
+.sem-row + .section-head { margin-top: 4px; }
+.badge.emoji { font-size: 21px; background: var(--track); }
+.hsubjects .row .s + .s { margin-top: 0; }
+.lv.warn { color: var(--g-c); font-weight: 600; }
+.lv.bad { color: var(--g-f); font-weight: 600; }
+@media (max-width: 359px) {
+  .hsubjects { --inset: 64px; }
+  .hsubjects .row { gap: 10px; padding-right: 12px; }
+  .hsubjects .badge { width: 38px; height: 38px; border-radius: 11px; font-size: 15px; }
+  .hsubjects .badge.emoji { font-size: 18px; }
+  .hsubjects .next small { font-size: 11px; }
+}
+
+/* one Hero course: admission + exam = final */
+.hgrade { padding: 14px; }
+.eq { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 5px; }
+.term { padding: 10px 4px 9px; border-radius: 12px; background: var(--bg); text-align: center; line-height: 1.15; }
+.term small, .term i { display: block; font-size: 11.5px; font-weight: 600; font-style: normal; color: var(--hint);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.term b { display: block; margin: 5px 0 4px; font-size: clamp(19px, 6vw, 23px); font-weight: 700; letter-spacing: -.02em;
+  font-variant-numeric: tabular-nums; }
+.term.unknown b { color: var(--hint); font-weight: 600; opacity: .7; }
+.term.total { background: rgb(128 128 128 / .14); background: color-mix(in srgb, var(--g) 15%, transparent); }
+.term.total b, .term.total i { color: var(--g); }
+.op { color: var(--hint); font-size: 17px; font-weight: 600; }
+.kv > div { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 11px 2px; }
+.kv > div + div { border-top: .5px solid var(--sep); }
+.kv > div:first-child { padding-top: 2px; }
+.kv > div:last-child { padding-bottom: 0; }
+.eq + .kv { margin-top: 12px; border-top: .5px solid var(--sep); }
+.eq + .kv > div:first-child { padding-top: 11px; }
+.kv b { font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* exam needed for each grade */
+.needs-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.nchip { display: grid; justify-items: center; gap: 1px; padding: 9px 2px 8px; border-radius: 12px; line-height: 1.15;
+  font-variant-numeric: tabular-nums; background: rgb(128 128 128 / .14); background: color-mix(in srgb, var(--g) 13%, transparent); }
+.nchip span { font-size: 13px; font-weight: 700; color: var(--g); }
+.nchip b { font-size: 20px; font-weight: 700; letter-spacing: -.01em; }
+.nchip.ok b { color: var(--g-a); }
+.nchip.off { background: var(--track); }
+.nchip.off span, .nchip.off b { color: var(--hint); opacity: .8; }
+.adm { margin: 0 2px 12px; font-size: 14px; font-weight: 600; }
+.adm.ok { color: var(--g-a); }
+.adm.bad { color: var(--g-f); }
+
+/* attendance and marks */
+.hlist { --inset: 66px; }
+.hlist .pill { flex: none; }
+.att { padding: 14px 16px; }
+.att-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.att-n { display: flex; align-items: baseline; gap: 7px; }
+.att-n b { font-size: 28px; font-weight: 700; line-height: 1; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.att-n span { color: var(--hint); font-size: 15px; font-weight: 500; }
+.meter { --c: var(--hint); height: 8px; margin-top: 12px; border-radius: 4px; background: var(--track); overflow: hidden; }
+.meter i { display: block; height: 100%; border-radius: 4px; background: var(--c); }
+.meter.ok { --c: var(--g-a); }
+.meter.warn { --c: var(--g-c); }
+.meter.bad { --c: var(--g-f); }
+.att-sub { margin-top: 8px; color: var(--hint); font-size: 13.5px; }
+.att + .row::before { content: ""; position: absolute; top: 0; right: 0; left: 0; border-top: .5px solid var(--sep); }
+.day { flex: none; width: 38px; text-align: center; line-height: 1.05; font-variant-numeric: tabular-nums; }
+.day b { display: block; font-size: 19px; font-weight: 600; letter-spacing: -.02em; }
+.day small { display: block; margin-top: 3px; color: var(--hint); font-size: 10.5px; font-weight: 600; letter-spacing: .05em;
+  text-transform: uppercase; }
+.st { --c: var(--hint); flex: none; display: inline-flex; align-items: center; gap: 6px; color: var(--c); font-size: 14px; font-weight: 600; }
+.st::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.st.warn { --c: var(--g-c); }
+.st.bad { --c: var(--g-f); }
 .more > summary { list-style: none; position: relative; padding: 12px 16px 13px; color: var(--link); font-size: 14px;
   font-weight: 500; cursor: pointer; }
 .more > summary::-webkit-details-marker { display: none; }
 .more > summary::before, .more > summary + .row::before { content: ""; position: absolute; top: 0; right: 0;
   left: var(--inset, 16px); border-top: .5px solid var(--sep); }
 .more[open] > summary { display: none; }
-.hero-none { margin: 0; padding: 12px 16px 14px; border-top: .5px solid var(--sep); color: var(--hint); font-size: 13.5px; }
+.hero-none { margin: 0; padding: 14px 16px; color: var(--hint); font-size: 14px; }
+.card:not(.list) > .hero-none { padding: 0; }
 
 .hero-fields { display: grid; gap: 8px; margin-top: 14px; }
 .hero-fields .num { width: 100%; min-width: 0; text-align: left; font-weight: 500; letter-spacing: 0; }
