@@ -229,7 +229,7 @@ function readLessons(events) {
         name: clean(e.lesson_name) || null,
         control: clean(slot.subject_control_name) || null, // a midterm or another graded control
         status,
-        mark: status === ATTENDANCE.absent ? null : markOf(e),
+        mark: markOf(e), // kept when the student was absent too: Hero shows it, and a project can be marked anyway
         selfStudy: markOf({ mark: e.siw_mark }),
         homework: markOf({ mark: e.homework_mark }),
       };
