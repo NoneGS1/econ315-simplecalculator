@@ -533,3 +533,19 @@ textarea.layout { display: block; width: 100%; height: 160px; margin-top: 10px; 
 .exam-days small { font-size: 12px; font-weight: 600; }
 .exam-count .t { font-weight: 600; }
 .exam-count .s { color: var(--hint); font-size: 14px; margin-top: 2px; }
+
+/* where the scores are saved, with the sync switch */
+.foot.sync-foot { display: block; max-width: 330px; margin-left: auto; margin-right: auto; line-height: 1.4; }
+.foot.sync-foot .ic { vertical-align: -2px; margin-right: 2px; }
+.foot.sync-foot .link-btn { display: block; margin: 6px auto 0; font-size: 13px; }
+
+/* "Add to your calendar" on the Deadlines tab */
+.tile.cal { --tile: #ff3b30; }
+.tile.gcal { --tile: #1a73e8; }
+.tile.acal { --tile: #ff3b30; }
+.tile.clink { --tile: #8e8e93; }
+.cal-url { display: block; width: calc(100% - 32px); margin: 8px 16px 0; padding: 10px 12px; border: 1px solid var(--sep);
+  border-radius: 10px; background: var(--card); color: var(--text); font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; }
+.cal-more, .cal-ask { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; margin: 4px 16px 0; }
+.cal-ask span { flex-basis: 100%; color: var(--hint); font-size: 13px; margin-top: 6px; }
+.cal-more .link-btn, .cal-ask .link-btn { margin-top: 6px; }

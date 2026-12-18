@@ -14,13 +14,25 @@ A Telegram helper bot for the Economics & Data Science, Class of 2028 group chat
   - the course's upcoming deadlines, your exam room and time for it, and its materials.
 
   The **Finals planner**, also on the Grades tab, asks for the GPA you want and finds the final exam scores that get it: the grade to aim for in each course and the lowest final that gives it, keeping the hardest final as low as it can. One tap uses those scores as your expected finals. If the GPA is out of reach, it says the highest GPA you can still get.
-- **Deadlines**: at the top, **Just for you**: your own rows from the sheets linked in your class groups (see [Exam rooms](#exam-rooms)), such as each exam's time and room. Below that, upcoming deadlines from the class groups, grouped into Today, Tomorrow, Next 7 days and Later. Each one is labelled with its course or topic. Tap one to open its topic in the group. The tab icon shows how many deadlines and exams are within 3 days.
+- **Deadlines**: at the top, **Just for you**: your own rows from the sheets linked in your class groups (see [Exam rooms](#exam-rooms)), such as each exam's time and room. Below that, upcoming deadlines from the class groups, grouped into Today, Tomorrow, Next 7 days and Later. Each one is labelled with its course or topic. Tap one to open its topic in the group. The tab icon shows how many deadlines and exams are within 3 days. **Add to your calendar** at the bottom puts the deadlines and your exams in Google Calendar, Apple Calendar or any other calendar app (see [Calendar feed](#calendar-feed)).
 - **Materials**: each course's Drive folder, syllabus post and the professors' links, in a card per course. Tap a course to open or close it; the app remembers which ones you left open.
 - **Hero**: grades, attendance and GPA from Hero, the university's learning platform, for those who connect it (see [Hero tab](#hero-tab)).
 
-Grading weights come from the syllabuses and live in `public/courses.js`, together with the links. Scores are calculated and saved only on the student's own device: in the browser's storage, and also in Telegram's device storage (Bot API 9.0+) in case the browser's storage is cleared. The app follows the Telegram theme (light or dark) and uses Telegram's back button, haptics and "Add to Home Screen".
+Grading weights come from the syllabuses and live in `public/courses.js`, together with the links. Scores are calculated on the student's own device and saved there: in the browser's storage, and also in Telegram's device storage (Bot API 9.0+) in case the browser's storage is cleared.
+
+**Phone and computer.** The app also keeps a copy of the scores, student ID and settings in Telegram's cloud storage (Bot API 6.9+, `public/sync.js`), so they're the same wherever the student opens the app. Telegram keeps it for that user and this bot only; the bot's server can't read it. The newest save wins, and the app checks for changes when it comes back to the screen. The Hero login and everything read from Hero stay on each device. **Keep them only on this device**, under the Grades tab, turns it off on every device and removes the copy. The app follows the Telegram theme (light or dark) and uses Telegram's back button, haptics and "Add to Home Screen".
 
 Deadlines come from `/api/deadlines`. That endpoint checks Telegram's signed init data and only returns deadlines, and rows from linked sheets, from groups the user is a member of.
+
+### Calendar feed
+
+**Add to your calendar** (Deadlines tab) asks `/api/calendar` for the student's own feed link, `/cal/<token>.ics`. The token is 32 random characters, one per Telegram user. Calendar apps read the feed every few hours: the deadlines of the groups the user is in (checked again on every read), and their exam times and rooms from the linked sheets. For that, the bot keeps the student ID or group the app last sent with the token. The app offers:
+
+- **Google Calendar**: opens Google Calendar's "add by URL" for the feed. Google refreshes it every few hours to a day.
+- **Apple Calendar**: opens `/cal/<token>`, a page that hands the `webcal://` link to the iPhone or Mac (Telegram can only open `https` links).
+- **Copy link**, for Outlook and other apps.
+
+**New link** makes a new token, so the old link stops working. **Turn off** deletes it, with the student ID kept for it. Anyone who has a link can read that feed, so the app says to keep it private.
 
 **Opening a page directly.** `https://t.me/<bot>?startapp=<page>` opens the app on a given page: `deadlines`, `materials`, or a course id (`gt`, `cp2`, `ce`, `mgt`, `em`). The bot's buttons use these links in groups. In private chats they open `/app/?page=<page>` instead.
 

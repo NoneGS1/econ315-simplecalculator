@@ -1,7 +1,9 @@
 // Class app: predicted grades, the final you need, GPA, deadlines, your exam
-// rooms and course materials. Scores are calculated and saved on the student's
-// device only; so is the student ID, which is sent only to look up their rows
-// in the sheets linked in their class groups.
+// rooms and course materials. Scores are calculated on the student's device
+// and saved there and, unless they turn it off, in their Telegram cloud storage
+// (the same on their phone and computer; the bot's server can't read it). So is
+// the student ID, which is sent only to look up their rows in the sheets linked
+// in their class groups.
 
 import { PASS, fmt } from "/calc.js";
 import { COURSES, GRADES, TERM, courseFor, courseTotal, finalNeeded, gpa, letterFor, planFinals } from "/courses.js";
@@ -10,6 +12,7 @@ import {
   heroAttend, heroGradebook, heroLogin, heroProfile, heroScores, heroSemesters, heroSubjectInfo, holdEarlyFinal, isAttendanceQr, isPassFail, SCAN_STATUS, passNeeded, passedOf, semesterOpen,
   termOf,
 } from "/hero.js";
+import { OFF_KEY, joinState, metaKey, partKeys, readMeta, splitState } from "/sync.js";
 
 // ---- Telegram ---------------------------------------------------------------
 const tg = window.Telegram?.WebApp;
@@ -29,7 +32,7 @@ const haptic = {
   warn: () => can("6.1") && attempt(() => tg.HapticFeedback.notificationOccurred("error")),
 };
 
-// ---- saved scores (this device only) -----------------------------------------
+// ---- saved scores (this device, and Telegram's cloud: see below) -----------------
 const KEY = "grades-v2";
 const blank = () => ({ values: {}, final: 70 });
 let state;
@@ -87,8 +90,8 @@ const flushBackup = () => {
   pendingBackup = null;
 };
 
-function save() {
-  state.savedAt = Date.now();
+// Writes the state on this device: the browser's storage and DeviceStorage.
+function keep() {
   const json = JSON.stringify(state);
   try {
     localStorage.setItem(KEY, json);
@@ -98,8 +101,32 @@ function save() {
   clearTimeout(backupTimer);
   backupTimer = setTimeout(flushBackup, 400);
 }
-addEventListener("pagehide", flushBackup);
-document.addEventListener("visibilitychange", () => document.hidden && flushBackup());
+
+function save() {
+  state.savedAt = Date.now();
+  keep();
+  queueUpload();
+}
+addEventListener("pagehide", () => {
+  flushBackup();
+  if (sync.timer) pushCloud();
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    flushBackup();
+    if (sync.timer) pushCloud();
+  } else if (sync.ready && Date.now() - sync.pulledAt > 10e3) pullCloud();
+});
+
+// Takes saved data that is newer than what's here (from DeviceStorage or the
+// cloud) and shows it.
+function adoptSaved(saved) {
+  const who = `${state.sid}|${state.group}`;
+  adopt(saved);
+  keep();
+  if (`${state.sid}|${state.group}` !== who) refreshData();
+  else render({ animate: false });
+}
 
 // If the WebView's own storage was wiped, restore the newer copy.
 function restoreFromDevice() {
@@ -107,16 +134,101 @@ function restoreFromDevice() {
     if (err || !value) return;
     try {
       const saved = JSON.parse(value);
-      if ((saved.savedAt ?? 0) <= (state.savedAt ?? 0)) return;
-      const who = `${state.sid}|${state.group}`;
-      adopt(saved);
-      try {
-        localStorage.setItem(KEY, value);
-      } catch {}
-      if (`${state.sid}|${state.group}` !== who) refreshData();
-      else render({ animate: false });
+      if ((saved.savedAt ?? 0) > (state.savedAt ?? 0)) adoptSaved(saved);
     } catch {}
   }));
+}
+
+// ---- the same scores on the phone and computer ------------------------------------
+// Telegram's CloudStorage (Bot API 6.9) keeps a copy for this Telegram user
+// and this bot only, on Telegram's servers; the bot's server can't read it.
+// The newest save wins. Hero's login and marks are not in it: they stay on
+// each device. Syncing can be turned off, which removes the copy (see sync.js).
+const cloud = can("6.9") ? tg.CloudStorage ?? null : null;
+const sync = { on: !!cloud, ready: false, timer: null, pulledAt: 0 };
+
+const cloudCall = (method, ...args) => new Promise((resolve) => {
+  const timeout = setTimeout(() => resolve(null), 6000);
+  try {
+    cloud[method](...args, (err, value) => {
+      clearTimeout(timeout);
+      resolve(err ? null : value ?? true);
+    });
+  } catch {
+    clearTimeout(timeout);
+    resolve(null);
+  }
+});
+
+// Reads the cloud copy: takes it when it's newer, or sends ours when ours is.
+// True when ours is newer (before the first read is done, nothing is sent).
+async function pullCloud() {
+  if (!cloud) return;
+  sync.pulledAt = Date.now();
+  const got = await cloudCall("getItems", [OFF_KEY, metaKey(KEY)]);
+  if (!got) return;
+  const on = got[OFF_KEY] !== "off";
+  if (on !== sync.on) {
+    sync.on = on;
+    paintSyncFoot();
+  }
+  if (!on) return;
+  const meta = readMeta(got[metaKey(KEY)]);
+  const mine = state.savedAt ?? 0;
+  if (meta && meta.at > mine) {
+    const parts = await cloudCall("getItems", partKeys(KEY, meta.n));
+    const saved = parts && joinState(KEY, meta, parts);
+    if (saved && saved.savedAt > (state.savedAt ?? 0)) return void adoptSaved(saved);
+  }
+  if (!mine || (meta && meta.at >= mine)) return false;
+  queueUpload(0);
+  return true;
+}
+
+function queueUpload(delay = 1500) {
+  if (!cloud || !sync.on || !sync.ready) return;
+  clearTimeout(sync.timer);
+  sync.timer = setTimeout(pushCloud, delay);
+}
+
+// Sends the state: its parts first, then the part that says how many there are.
+function pushCloud() {
+  clearTimeout(sync.timer);
+  sync.timer = null;
+  if (!cloud || !sync.on) return Promise.resolve();
+  const items = splitState(KEY, JSON.stringify(state), state.savedAt ?? 0);
+  if (!items) return Promise.resolve();
+  return Promise.all(items.map(([k, v]) => cloudCall("setItem", k, v)));
+}
+
+async function setSync(on) {
+  haptic.select();
+  sync.on = on;
+  paintSyncFoot();
+  if (on) {
+    await cloudCall("removeItem", OFF_KEY);
+    await pushCloud();
+  } else {
+    clearTimeout(sync.timer);
+    sync.timer = null;
+    await cloudCall("setItem", OFF_KEY, "off");
+    const keys = await cloudCall("getKeys");
+    const ours = Array.isArray(keys) ? keys.filter((k) => k.startsWith(`${KEY}-`)) : [metaKey(KEY), ...partKeys(KEY, 3)];
+    if (ours.length) await cloudCall("removeItems", ours);
+  }
+}
+
+const savedHere = () => (cloud && sync.on ? "Saved in your Telegram" : "Saved on this phone");
+const syncFoot = () => !cloud
+  ? `<p class="foot">${icon("lock")} Your scores are saved only on this device.</p>`
+  : sync.on
+    ? `<p class="foot sync-foot">${icon("lock")} Your scores are saved on this device and in your Telegram, so they're the same on your phone and computer.
+        <button class="link-btn" data-action="sync-off">Keep them only on this device</button></p>`
+    : `<p class="foot sync-foot">${icon("lock")} Your scores are saved only on this device.
+        <button class="link-btn" data-action="sync-on">Sync with your phone and computer</button></p>`;
+function paintSyncFoot() {
+  const box = $("#sync-foot");
+  if (box) box.innerHTML = syncFoot();
 }
 
 // ---- helpers ------------------------------------------------------------------
@@ -140,6 +252,7 @@ const ICONS = {
   idcard: '<rect x="2.5" y="4.5" width="19" height="15" rx="2.5"/><circle cx="8.5" cy="11" r="2.3"/><path d="M5.3 16.3c.6-1.5 1.7-2.3 3.2-2.3s2.6.8 3.2 2.3M14.5 9.5h4M14.5 13h3"/>',
   refresh: '<path d="M20.5 12a8.5 8.5 0 1 1-2.5-6"/><path d="M20.5 3.5V8H16"/>',
   chevron: '<path d="m9 6 6 6-6 6"/>',
+  link: '<path d="M10 13.5a4.5 4.5 0 0 0 6.4.4l3-3a4.5 4.5 0 0 0-6.4-6.4l-1.5 1.5"/><path d="M14 10.5a4.5 4.5 0 0 0-6.4-.4l-3 3a4.5 4.5 0 0 0 6.4 6.4l1.5-1.5"/>',
   back: '<path d="m15 5-7 7 7 7"/>',
   qr: '<rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1.2"/><rect x="14" y="3.5" width="6.5" height="6.5" rx="1.2"/><rect x="3.5" y="14" width="6.5" height="6.5" rx="1.2"/><path d="M14 14h2.5v2.5H14zM20.5 14v.01M14 20.5h.01M17.5 20.5h3v-3"/>',
   gradebook: '<rect x="4.5" y="3.5" width="15" height="18" rx="2.5"/><path d="M9 3.5V2.5h6v1"/><path d="m8.5 12.5 2.3 2.3 4.7-4.7"/>',
@@ -1896,6 +2009,7 @@ document.addEventListener("click", (e) => {
   if (action === "back") back();
   if (action === "use-hero") useHeroScores(e.target.closest("[data-action]").dataset.id);
   if (action === "home") attempt(() => tg.addToHomeScreen());
+  if (action === "sync-on" || action === "sync-off") setSync(action === "sync-on");
   if (action === "recheck") {
     haptic.tap();
     refreshData({ recheck: true });
@@ -2000,7 +2114,7 @@ function renderGrades() {
     <p class="note">Not graded yet counts as ${state.ungraded ? "full marks" : "zero"}. You can change this in any course.</p>
     <div id="soon"></div>
     <div id="home-screen">${homeScreenRow()}</div>
-    <p class="foot">${icon("lock")} Your scores are saved only on this device.</p>`;
+    <div id="sync-foot">${syncFoot()}</div>`;
 
   whenData((r) => {
     const next = examsOf(r)[0];
@@ -2056,10 +2170,12 @@ function renderDeadlines() {
     <header class="page-head"><h1 class="title">Deadlines</h1>
       <p class="subtitle" id="dl-sub">From your class groups</p></header>
     <div id="me"></div>
-    <div id="dl-body">${skeleton}</div>`;
+    <div id="dl-body">${skeleton}</div>
+    <div id="cal"></div>`;
   whenData((r) => {
     const body = $("#dl-body");
     if (r.error) return void (body.innerHTML = emptyState("🔒", "Can't show deadlines here", esc(r.error)));
+    paintCal();
     $("#dl-sub").textContent = `From your class groups · ${tzName(r.tz)} time`;
     const me = meSection(r);
     $("#me").innerHTML = me;
@@ -2076,6 +2192,109 @@ function renderDeadlines() {
   });
 }
 
+// ---- "Add to calendar": a feed of the deadlines and the student's exams ---------------
+// The bot makes a secret link (/cal/<token>.ics) that calendar apps subscribe
+// to. It has the deadlines of the student's groups and, with their student ID
+// or group, their exam times and rooms; it follows the ID saved here.
+const cal = { url: null, busy: false, error: null, copied: false, ask: false, text: false };
+
+async function calRequest(action) {
+  if (cal.busy) return;
+  cal.busy = true;
+  cal.error = null;
+  paintCal();
+  const headers = { "X-Telegram-Init-Data": tg.initData, "Content-Type": "application/json" };
+  if (state.sid) headers["X-Student-Id"] = state.sid;
+  if (state.group) headers["X-Student-Group"] = state.group;
+  const r = await fetch("/api/calendar", { method: "POST", headers, body: JSON.stringify({ action }) })
+    .then(async (res) => (res.ok ? res.json() : { error: (await res.json().catch(() => ({}))).error || "Couldn't make your calendar link." }))
+    .catch(() => ({ error: "Couldn't make your calendar link. Check your connection." }));
+  cal.busy = false;
+  cal.copied = false;
+  cal.ask = false;
+  cal.text = false;
+  if (r.error) cal.error = r.error;
+  else cal.url = r.url ?? null;
+  (r.error ? haptic.warn : haptic.done)();
+  paintCal();
+}
+
+const webcalOf = (url) => url.replace(/^https:/, "webcal:");
+const calLinks = {
+  google: (url) => `https://calendar.google.com/calendar/r?cid=${encodeURIComponent(webcalOf(url))}`,
+  apple: (url) => url.replace(/\.ics$/, ""), // a page that hands over the webcal:// link
+};
+
+function calCard() {
+  if (!tg?.initData) return "";
+  const err = cal.error ? `<p class="note bad-note">${esc(cal.error)}</p>` : "";
+  if (!cal.url) {
+    return `<section class="card list icons"><button class="row" data-action="cal-get"${cal.busy ? " disabled" : ""}>
+        <div class="tile cal">${icon("calendar")}</div>
+        <div class="body"><div class="t">Add to your calendar</div><div class="s">Deadlines and your exams, in Google or Apple Calendar</div></div>
+        ${cal.busy ? '<span class="val">…</span>' : chevron}</button></section>${err}`;
+  }
+  const row = (action, tile, ic, title, sub, end = chevron) => `<button class="row" data-action="${action}"${cal.busy ? " disabled" : ""}>
+      <div class="tile ${tile}">${icon(ic)}</div>
+      <div class="body"><div class="t">${title}</div><div class="s">${sub}</div></div>${end}</button>`;
+  const confirm = cal.ask === "reset"
+    ? "The old link stops working, in every calendar that has it."
+    : "Your calendar link stops working, and the bot forgets it.";
+  return `<h2 class="section-head">Your calendar</h2>
+    <section class="card list icons">
+      ${row("cal-google", "gcal", "calendar", "Google Calendar", "Adds it to your Google account")}
+      ${row("cal-apple", "acal", "calendar", "Apple Calendar", "iPhone, iPad and Mac")}
+      ${row("cal-copy", "clink", "link", "Copy link", "For Outlook or any other calendar app", cal.copied ? '<span class="val ok">Copied ✓</span>' : "")}
+    </section>
+    ${cal.text ? `<input class="cal-url" readonly value="${esc(cal.url)}" aria-label="Calendar link">` : ""}
+    ${err}
+    <p class="note">Your calendar updates by itself every few hours, with new deadlines and your exam times and rooms. Anyone with the link sees them, so keep it to yourself.</p>
+    ${cal.ask
+      ? `<div class="cal-ask"><span>${confirm}</span>
+          <button class="link-btn danger" data-action="cal-${cal.ask}-yes">${cal.ask === "reset" ? "Make a new link" : "Turn off"}</button>
+          <button class="link-btn" data-action="cal-no">Cancel</button></div>`
+      : `<div class="cal-more"><button class="link-btn" data-action="cal-reset">New link</button>
+          <button class="link-btn danger" data-action="cal-off">Turn off</button></div>`}`;
+}
+function paintCal() {
+  const box = $("#cal");
+  if (box) box.innerHTML = calCard();
+}
+
+const openOut = (url) => attempt(() => (inTg ? tg.openLink(url) : window.open(url, "_blank", "noopener")));
+async function copyCal() {
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(cal.url);
+    copied = true;
+  } catch {
+    // no clipboard here: show the link to copy by hand
+  }
+  cal.copied = copied;
+  cal.text = !copied;
+  (copied ? haptic.done : haptic.tap)();
+  paintCal();
+  if (!copied) $("#cal .cal-url")?.select();
+}
+
+document.addEventListener("click", (e) => {
+  const action = e.target.closest("[data-action^=cal-]")?.dataset.action;
+  if (!action || cal.busy) return;
+  if (action === "cal-get") return void calRequest("link");
+  if (action === "cal-google" || action === "cal-apple") {
+    haptic.tap();
+    return void openOut(calLinks[action.slice(4)](cal.url));
+  }
+  if (action === "cal-copy") return void copyCal();
+  if (action === "cal-reset" || action === "cal-off" || action === "cal-no") {
+    haptic.select();
+    cal.ask = action === "cal-no" ? false : action.slice(4);
+    return void paintCal();
+  }
+  if (action === "cal-reset-yes") return void calRequest("reset");
+  if (action === "cal-off-yes") calRequest("off"); // the answer has no link: the card goes back to its first look
+});
+
 // ---- "Just for you": the student's rows from linked sheets ---------------------------
 let editingMe = false;
 
@@ -2085,7 +2304,7 @@ function meSection(r) {
   const who = [state.sid ? `ID ${state.sid}` : "", state.group ? `Group ${state.group}` : ""].filter(Boolean).join(" · ");
   const bar = `<section class="card list icons"><button class="row" data-action="edit-me">
       <div class="tile idc">${icon("idcard")}</div>
-      <div class="body"><div class="t">${esc(who)}</div><div class="s">${state.sid && state.sid === state.heroSid ? "From Hero · saved on this phone" : "Saved on this phone"}</div></div>
+      <div class="body"><div class="t">${esc(who)}</div><div class="s">${state.sid && state.sid === state.heroSid ? `From Hero · ${savedHere().toLowerCase()}` : savedHere()}</div></div>
       <span class="val">Change</span></button></section>`;
 
   // No sheet linked yet: the ID waits on the phone until one is.
@@ -2134,7 +2353,7 @@ function meForm(r) {
           <option value="">${byId ? "Group (optional)" : "Choose your group"}</option>${options}</select>` : ""}
         <button class="btn" type="submit">Save</button>
       </form>
-      <p class="me-note" id="me-note">Saved on this phone, and sent only to look up your rows.${byId && !hero.login ? " Connect Hero on the Hero tab and it's filled in for you." : ""}</p>
+      <p class="me-note" id="me-note">${savedHere()}, and sent only to look up your rows.${byId && !hero.login ? " Connect Hero on the Hero tab and it's filled in for you." : ""}</p>
       ${editingMe ? '<button class="link-btn" data-action="cancel-me">Cancel</button>' : ""}
     </section>`;
 }
@@ -2570,9 +2789,19 @@ if (inTg) {
   }));
 }
 
-fillFromHero(); // Hero's scores read on an earlier visit
+if (!cloud) fillFromHero(); // Hero's scores read on an earlier visit
 for (const id of Object.keys(hero.cache.books)) baselineSeen(id);
 render({ animate: false });
+if (cloud) {
+  // The cloud copy first, so scores typed on another device aren't replaced
+  // by Hero's being filled in here.
+  pullCloud().then((newer) => {
+    sync.ready = true;
+    if (fillFromHero()) render({ animate: false });
+    else if (newer) queueUpload(0);
+  });
+  setInterval(() => !document.hidden && sync.ready && !document.activeElement?.matches("input, select") && pullCloud(), 120e3);
+}
 if (hero.login && nav.tab !== "hero") loadHero(); // new marks show on the Hero tab's icon (the Hero tab reads it itself)
 if (device) restoreFromDevice();
 loadData().then((r) => {

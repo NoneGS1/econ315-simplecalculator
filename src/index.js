@@ -9,12 +9,16 @@
 //                  deadlines, and their rows (exam rooms…) from linked sheets.
 //   POST /api/recheck    The same, after reading the linked sheets again
 //                  (the app's Recheck button; at most once per 2 minutes per sheet).
+//   POST /api/calendar   The user's calendar link: {action: "link" | "reset" | "off"}.
+//   GET  /cal/<token>.ics  Their calendar feed (deadlines and exam rows), for
+//                  calendar apps. /cal/<token> hands Apple Calendar the webcal link.
 //   cron           Every 15 minutes: sends deadline reminders.
 //
 // Secret: BOT_TOKEN (from @BotFather). Variable: TIMEZONE (wrangler.toml).
 
 import { InputError } from "../public/calc.js";
 import { ADMIN_COMMANDS, COMMANDS, handleUpdate, makeApi, registerCommands, registerMenuButton, registerProfile } from "./bot.js";
+import { CAL_NAME, TOKEN_RE, calendarFeed, subscribePage } from "./calendar.js";
 import { reminderMessage } from "./deadlines.js";
 import { recheckSheets } from "./rooms.js";
 import { hashText, normGroup } from "./sheets.js";
@@ -37,6 +41,7 @@ const STORE_METHODS = [
   "add", "setTopic", "upcoming", "allUpcoming", "remove", "takeDue",
   "linkSheet", "claimRecheck", "recheckSheet", "sheetFailed", "sheetsAll", "sheetsIn", "removeSheet",
   "entriesFor", "groupsIn", "getMeta", "setMeta", "knownChats",
+  "calendarLink", "calendarUpdate", "calendarOff", "calendarByToken",
 ];
 
 export class Store {
@@ -142,16 +147,65 @@ export default {
       const tz = tzOf(env);
       const store = storeClient(env);
       if (!store) return Response.json({ tz, deadlines: [], personal: [], groups: [], sheets: [] });
+      const student = studentOf(request.headers);
+      // A calendar feed, if the user has one, follows the app's student ID.
+      const following = store.calendarUpdate(user.id, student.sid, student.group).catch(() => {});
+      if (ctx?.waitUntil) ctx.waitUntil(following);
+      else await following;
       try {
         const username = recheck ? await botUsername(api).catch(() => null) : null;
         const data = await appDataForUser(api, store, user.id, {
-          ...studentOf(request.headers),
+          ...student,
           recheck: recheck ? (sheets) => recheckSheets(sheets, { api, store, tz, username }) : null,
         });
         return Response.json({ tz, ...data }, { headers: { "Cache-Control": "no-store" } });
       } catch (e) {
         console.error(`${url.pathname}: ${e.stack ?? e}`);
         return Response.json({ error: "Couldn't load deadlines." }, { status: 502 });
+      }
+    }
+
+    // The app's "Add to calendar": the user's secret feed link.
+    if (url.pathname === "/api/calendar") {
+      if (request.method !== "POST") return new Response("POST only", { status: 405 });
+      const user = await validateInitData(request.headers.get("X-Telegram-Init-Data"), env.BOT_TOKEN);
+      if (!user) return Response.json({ error: "Open the app from Telegram." }, { status: 401 });
+      const store = storeClient(env);
+      if (!store) return Response.json({ error: "Calendars aren't set up on this bot." }, { status: 503 });
+      const { action } = await request.json().catch(() => ({}));
+      if (!["link", "reset", "off"].includes(action)) return Response.json({ error: "Unknown action." }, { status: 400 });
+      try {
+        if (action === "off") {
+          await store.calendarOff(user.id);
+          return Response.json({ off: true });
+        }
+        const { sid, group } = studentOf(request.headers);
+        const token = await store.calendarLink(user.id, sid, group, action === "reset");
+        return Response.json({ url: `${url.origin}/cal/${token}.ics`, name: CAL_NAME }, { headers: { "Cache-Control": "no-store" } });
+      } catch (e) {
+        console.error(`/api/calendar: ${e.stack ?? e}`);
+        return Response.json({ error: "Couldn't make your calendar link." }, { status: 502 });
+      }
+    }
+
+    const cal = /^\/cal\/([^/]+?)(\.ics)?$/.exec(url.pathname);
+    if (cal && request.method === "GET") {
+      const [, token, ics] = cal;
+      const store = storeClient(env);
+      const row = TOKEN_RE.test(token) && store ? await store.calendarByToken(token) : null;
+      if (!row) return new Response("This calendar link was turned off or replaced. Get a new one in the class app.", { status: 404 });
+      if (!ics) {
+        const webcal = `webcal://${url.host}/cal/${token}.ics`;
+        return new Response(subscribePage(webcal), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+      }
+      try {
+        const data = await appDataForUser(api, store, row.user_id, { sid: row.sid, group: row.grp });
+        return new Response(calendarFeed(data, { host: url.host, tz: tzOf(env) }), {
+          headers: { "Content-Type": "text/calendar; charset=utf-8", "Cache-Control": "private, max-age=900" },
+        });
+      } catch (e) {
+        console.error(`/cal: ${e.stack ?? e}`);
+        return new Response("Couldn't load the calendar. Try again later.", { status: 503, headers: { "Retry-After": "900" } });
       }
     }
 
