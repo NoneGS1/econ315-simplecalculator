@@ -95,7 +95,7 @@ const GRADEBOOK = {
       average: [mark(78.5)], rk: [mark(81)], rating: [mark(79.4)], siw_average: [mark(0)],
       events: [
         lesson(1, "2026-10-01T04:00:00Z", 1, 85), // present, with a mark
-        lesson(2, "2026-10-08T04:00:00Z", 3, 0), // absent
+        lesson(2, "2026-10-08T04:00:00Z", 3, 88), // absent, but marked (a project handed in)
         lesson(3, "2026-10-15T04:00:00Z", 4, 0), // excused
         lesson(4, "2026-10-22T04:00:00Z", 1, 0), // present, no mark: not listed
         lesson(5, "2026-10-29T04:00:00Z", 2, 72, { // late, and the midterm
@@ -200,12 +200,12 @@ test("readGradebook: attendance, grades and the lessons worth listing", () => {
     admission: null, admitted: true, exam: null, retake: null, final: null, passed: false,
   });
   assert.equal(list[1].grades.admitted, false);
-  // Newest first; a present lesson without a mark is left out; an absence has no mark.
+  // Newest first; a present lesson without a mark is left out; an absence keeps its mark.
   assert.deepEqual(gt.lessons.map((l) => [l.status, l.mark, l.control, l.selfStudy]), [
     [1, null, null, 90],
     [2, 72, "Midterm exam", null],
     [4, null, null, null],
-    [3, null, null, null],
+    [3, 88, null, null],
     [1, 85, null, null],
   ]);
   assert.equal(gt.lessons[1].at, sec("2026-10-29T04:00:00Z"));
