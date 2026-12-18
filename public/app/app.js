@@ -4,7 +4,7 @@
 // in the sheets linked in their class groups.
 
 import { PASS, fmt } from "/calc.js";
-import { COURSES, GRADES, TERM, courseFor, courseTotal, finalNeeded, gpa, letterFor } from "/courses.js";
+import { COURSES, GRADES, TERM, courseFor, courseTotal, finalNeeded, gpa, letterFor, planFinals } from "/courses.js";
 import {
   ATTENDANCE, HeroError, admissionOf, creditLookup, currentSemester, dataLayout, examNeeded, gpaMark, gpaOf, heroCredits,
   heroAttend, heroGradebook, heroLogin, heroProfile, heroScores, heroSemesters, heroSubjectInfo, holdEarlyFinal, isAttendanceQr, isPassFail, SCAN_STATUS, passNeeded, passedOf, semesterOpen,
@@ -36,6 +36,7 @@ let state;
 
 const score = (v) => (typeof v === "number" && v >= 0 && v <= 100 ? v : null);
 const SID_RE = /^\d{4,10}$/;
+const PLAN_TARGETS = [4.5, 4.25, 4, 3.75, 3.5, 3.25, 3, 2.75, 2.5, 2];
 const normGroup = (g) => String(g ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12);
 
 // Takes saved data (possibly from an older version) and keeps only valid scores.
@@ -46,6 +47,8 @@ function adopt(saved = {}) {
   if (!state.courses || typeof state.courses !== "object") state.courses = {};
   // Student ID and group, for exam rooms (see "Just for you" on the Deadlines tab).
   state.sid = SID_RE.test(String(state.sid ?? "")) ? String(state.sid) : null;
+  // The GPA picked in the finals planner.
+  state.planTarget = PLAN_TARGETS.includes(state.planTarget) ? state.planTarget : null;
   // The ID Hero gave (see adoptHeroProfile): filled in once, so clearing it sticks.
   state.heroSid = SID_RE.test(String(state.heroSid ?? "")) ? String(state.heroSid) : null;
   state.group = typeof state.group === "string" && normGroup(state.group) === state.group && state.group ? state.group : null;
@@ -1829,14 +1832,16 @@ function go(next) {
 function render({ animate = true } = {}) {
   renderId++;
   const course = COURSES.find((c) => c.id === nav.course);
+  const plan = nav.course === "plan";
   const subject = nav.tab === "hero" && nav.subject ? findHeroSubject(nav.subject) : null;
   if (!subject) {
     nav.subject = null;
     hero.freshFor = null; // what was new on a course page counts as seen now
     hero.freshList = [];
   }
-  view.className = `view ${course || subject ? "detail" : nav.tab}`;
-  if (course) renderCourse(course);
+  view.className = `view ${course || subject || plan ? "detail" : nav.tab}`;
+  if (plan) renderPlan();
+  else if (course) renderCourse(course);
   else if (subject) renderHeroSubject(subject);
   else if (nav.tab === "deadlines") renderDeadlines();
   else if (nav.tab === "materials") renderMaterials();
@@ -1984,6 +1989,11 @@ function renderGrades() {
       <p class="subtitle">Economics &amp; Data Science ’28 · ${TERM}</p>
     </header>
     ${summary}
+    <div id="next-exam"></div>
+    ${g === null ? "" : `<section class="card list icons"><button class="row" data-course="plan">
+        <div class="tile plan">🎯</div>
+        <div class="body"><div class="t">Finals planner</div><div class="s">The finals you need for the GPA you want</div></div>
+        ${chevron}</button></section>`}
     <h2 class="section-head">Courses${g === null ? "" : '<span class="aside">Next grade</span>'}</h2>
     <section class="card list badges">${rows}</section>
     ${heroRow()}
@@ -1993,6 +2003,8 @@ function renderGrades() {
     <p class="foot">${icon("lock")} Your scores are saved only on this device.</p>`;
 
   whenData((r) => {
+    const next = examsOf(r)[0];
+    if (next) $("#next-exam").innerHTML = nextExamCard(next, r.tz);
     const soon = dueSoon(r).slice(0, 3);
     // Sheets of rooms are linked, but the student hasn't said who they are yet.
     const ask = r.sheets?.length && !state.sid && !state.group
@@ -2222,6 +2234,110 @@ function partField(p, s) {
         placeholder="${p.bonus ? "0" : "–"}" value="${show(s.values[p.key])}"></div>`;
 }
 
+// ---- exam countdown ---------------------------------------------------------------
+// Exams: the student's rows from the linked exam room sheets, and deadlines
+// that name an exam ("Game Theory final"), for one of our courses, from two
+// hours ago on (so one going on now stays), soonest first.
+const EXAM_RE = /\b(final|finals|exam|exams|midterm|mid-term|imtihon|экзамен)\b/i;
+const NOT_EXAM_RE = /\b(review|revision|prep|preparation|consultation|practice|mock|sample|registration|results?)\b/i;
+function examsOf(r, now = Date.now()) {
+  return [
+    ...(r.personal ?? []).filter((e) => e.due && e.course && (e.room || EXAM_RE.test(`${e.title} ${e.sheet}`)))
+      .map((e) => ({ course: courseById(e.course), due: e.due, title: e.sheet || e.title, room: e.room, seat: e.seat, entry: e })),
+    ...(r.deadlines ?? []).filter((d) => EXAM_RE.test(d.title) && !NOT_EXAM_RE.test(d.title))
+      .map((d) => ({ course: courseFor(d.title, d.topic), due: d.due, title: d.title, room: null, seat: null })),
+  ].filter((x) => x.course && x.due > now - 2 * 3600e3).sort((a, b) => a.due - b.due);
+}
+// "12 days", "tomorrow", "today", "now", by calendar days in the group's time zone.
+function countdown(due, tz, now = Date.now()) {
+  if (due <= now) return { big: "Now", small: "started" };
+  const days = Math.round((Date.parse(dayKey(tz, due)) - Date.parse(dayKey(tz, now))) / DAY);
+  if (days === 0) return { big: "Today", small: "" };
+  if (days === 1) return { big: "Tomorrow", small: "" };
+  return { big: String(days), small: "days" };
+}
+const examWhere = (x) => [x.room ? `Room ${x.room}` : "", x.seat ? `seat ${x.seat}` : ""].filter(Boolean).join(", ");
+function examCountdown(x, tz) {
+  const left = countdown(x.due, tz);
+  const urgent = x.due - Date.now() < 3 * DAY ? " soon" : "";
+  return `<section class="card exam-count${urgent}">
+      <div class="exam-days"><b>${esc(left.big)}</b>${left.small ? `<small>${left.small}</small>` : ""}</div>
+      <div class="body"><div class="t">${esc(x.title)}</div><div class="s">${esc([dueText(tz, x.due), examWhere(x)].filter(Boolean).join(" · "))}</div></div>
+    </section>`;
+}
+function nextExamCard(x, tz) {
+  const left = countdown(x.due, tz);
+  const when = left.small === "days" ? `in ${left.big} days` : left.big.toLowerCase();
+  return `<h2 class="section-head">Next exam</h2>
+    <section class="card list icons"><button class="row" data-course="${x.course.id}">
+      <div class="badge emoji" aria-hidden="true">${x.course.emoji}</div>
+      <div class="body"><div class="t">${esc(x.course.short)} · ${esc(when)}</div><div class="s">${esc([dueText(tz, x.due), examWhere(x)].filter(Boolean).join(" · "))}</div></div>
+      ${chevron}</button></section>`;
+}
+
+// ---- finals planner -----------------------------------------------------------------
+// The lowest final exam scores that reach the GPA picked (see planFinals), for
+// the courses with scores, like the GPA on the Grades tab.
+function defaultTarget(now) {
+  const up = [...PLAN_TARGETS].reverse().find((t) => now === null || t > now + 1e-9);
+  return up ?? PLAN_TARGETS[0];
+}
+function renderPlan() {
+  const courses = COURSES.filter(hasScores);
+  const totals = Object.fromEntries(courses.map((c) => [c.id, totalOf(c)]));
+  const now = gpa(totals);
+  const target = state.planTarget ?? defaultTarget(now);
+  const plan = planFinals(courses, (c) => scoresOf(c).values, target, state.ungraded);
+  const chips = PLAN_TARGETS.map((t) => `<button class="plan-chip${t === target ? " on" : ""}" data-plan="${t}" aria-pressed="${t === target}">${t.toFixed(2)}</button>`).join("");
+  let body;
+  if (!courses.length) {
+    body = emptyState("📝", "Add your scores first", "The planner works from your scores so far. Add them in a course on the Grades tab.");
+  } else if (!plan) {
+    const best = gpa(Object.fromEntries(courses.map((c) => [c.id, totalOf(c, 100)])));
+    body = `<section class="card plan-sum off"><b>Out of reach</b><p>Even with 100 on every final, your GPA would be ${gpaText(best)}.</p></section>`;
+  } else {
+    const rows = plan.picks.map((p) => {
+      const cur = scoresOf(p.course).final;
+      const need = p.need === null ? '<span class="val muted">can\'t pass</span>'
+        : p.need === 0 ? '<span class="val ok">any score</span>' : `<span class="val"><b>${fmt(p.need)}</b></span>`;
+      return `<button class="row course" data-course="${p.course.id}">
+          ${badge(p.letter)}
+          <div class="body"><div class="t">${p.course.short}</div><div class="s">Now expecting ${fmt(cur)} · ${p.course.credits} credits</div></div>
+          ${need}${chevron}</button>`;
+    }).join("");
+    const hardest = plan.picks.filter((p) => p.need).sort((a, b) => b.need - a.need)[0];
+    body = `<section class="card plan-sum"><b>GPA ${gpaText(plan.gpa)}</b>
+        <p>${hardest ? `The hardest final is ${hardest.course.short}: ${fmt(hardest.need)}.` : "Any final scores will do."}</p></section>
+      <h2 class="section-head">Final exam needed<span class="aside">Tap a course to see it</span></h2>
+      <section class="card list badges">${rows}</section>
+      <button class="btn wide" data-action="plan-use">Use these as my expected finals</button>`;
+  }
+  const left = COURSES.length - courses.length;
+  view.innerHTML = `
+    <header class="topbar" id="topbar">
+      ${inTg ? "" : `<button class="back" data-action="back" aria-label="Back">${icon("back")}</button>`}
+      <div class="name"><b>🎯 Finals planner</b><small>Now ${now === null ? "–" : gpaText(now)} predicted</small></div>
+    </header>
+    <h2 class="section-head">GPA you want</h2>
+    <div class="plan-chips" role="group" aria-label="GPA you want">${chips}</div>
+    ${body}
+    <p class="note">Each final is the lowest score that gets its course the letter shown, and the plan keeps the hardest final as low as it can.${left ? ` ${pluralize(left, "course")} without scores ${left === 1 ? "isn't" : "aren't"} counted, as on the Grades tab.` : ""} Not graded yet counts as ${state.ungraded ? "full marks" : "zero"}.</p>`;
+  for (const b of view.querySelectorAll("[data-plan]")) {
+    b.addEventListener("click", () => {
+      state.planTarget = +b.dataset.plan;
+      save();
+      haptic.select();
+      render({ animate: false });
+    });
+  }
+  $("[data-action=plan-use]")?.addEventListener("click", () => {
+    for (const p of plan.picks) if (p.need) scoresOf(p.course).final = p.need;
+    save();
+    haptic.done();
+    $("[data-action=plan-use]").textContent = "Done: set as your expected finals ✓";
+  });
+}
+
 // On a course page: Hero's scores that differ from the ones typed (one tap
 // uses them), and which boxes hold Hero's scores.
 function heroPull(c) {
@@ -2241,6 +2357,7 @@ function renderCourse(c) {
       <div class="name"><b>${c.emoji} ${c.short}</b><small>${c.code} · ${c.credits} credits</small></div>
       <div id="pill"></div>
     </header>
+    <div id="course-exam"></div>
 
     <h2 class="section-head">Your scores<button data-action="clear">Clear</button></h2>
     <section class="card">
@@ -2363,6 +2480,8 @@ function renderCourse(c) {
   setFinal(s.final, null);
 
   whenData((r) => {
+    const exam = examsOf(r).find((x) => x.course === c);
+    if (exam) $("#course-exam").innerHTML = examCountdown(exam, r.tz);
     // This course's deadlines and the student's own rows (e.g. the exam room).
     const mine = [
       ...(r.personal ?? []).filter((e) => e.course === c.id)

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { compute } from "../public/calc.js";
-import { COURSES, courseFor, courseTotal, finalNeeded, gpa } from "../public/courses.js";
+import { COURSES, courseFor, courseTotal, finalNeeded, gpa, planFinals } from "../public/courses.js";
 
 const course = (id) => COURSES.find((c) => c.id === id);
 const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
@@ -66,3 +66,42 @@ test("which course a topic or deadline title is about", () => {
   assert.equal(id("Econometrics PS5", "Game Theory"), "em"); // the title wins
   for (const none of ["Midterm review", "GTX 4090", "CPU", "General", "", null]) assert.equal(id(none), null, none);
 });
+
+test("planFinals: the lowest finals that reach a target GPA", () => {
+  const values = {
+    gt: { midterm: 70, bonus: 5 }, cp2: { midterm: 75, quiz: [80, 90, 70, 85, 95, 60] }, ce: { participation: 90, project: [80, 85, 90, 75], midterm: 65 },
+    mgt: { midterm: 72, report: 80, participation: 90 }, em: { midterm: 60 },
+  };
+  const valuesOf = (c) => values[c.id];
+  const total = (c, final) => courseTotal(c, values[c.id], final);
+  for (const target of [2.5, 3, 3.5, 3.75, 3.9]) {
+    const plan = planFinals(COURSES, valuesOf, target);
+    assert.ok(plan, `target ${target}`);
+    assert.ok(plan.gpa >= target - 1e-9);
+    // Each final reaches its letter, and the GPA of those letters is the plan's.
+    const totals = {};
+    for (const p of plan.picks) {
+      assert.equal(p.need, finalNeeded(p.course, values[p.course.id], GRADE_MIN[p.letter]));
+      totals[p.course.id] = total(p.course, p.need);
+      assert.ok(totals[p.course.id] >= GRADE_MIN[p.letter] - 1e-6, `${p.course.id} ${p.letter}`);
+    }
+    assert.ok(Math.abs(gpa(totals) - plan.gpa) < 1e-9 || gpa(totals) >= plan.gpa);
+    assert.equal(plan.hardest, Math.max(...plan.picks.map((p) => p.need)));
+    // No plan has a lower hardest final.
+    const lower = plan.hardest - 0.5;
+    const capped = COURSES.map((c) => {
+      const best = ["A+", "A", "B+", "B", "C+", "C", "D"].find((l) => { const n = finalNeeded(c, values[c.id], GRADE_MIN[l]); return n !== null && n <= lower; });
+      return best ? POINTS[best] * c.credits : 0;
+    });
+    const credits = COURSES.reduce((s, c) => s + c.credits, 0);
+    assert.ok(capped.reduce((a, b) => a + b, 0) / credits < target, `target ${target}: a lower plan exists`);
+  }
+  // Higher targets need harder finals.
+  assert.ok(planFinals(COURSES, valuesOf, 3.75).hardest > planFinals(COURSES, valuesOf, 3).hardest);
+  assert.equal(planFinals(COURSES, valuesOf, 4), null); // 100 on every final gives 3.91
+  // Out of reach even with 100 everywhere.
+  assert.equal(planFinals(COURSES, () => ({ midterm: 0, quiz: [0, 0, 0, 0, 0, 0], project: [0, 0, 0, 0], participation: 0, report: 0, bonus: 0 }), 4.5), null);
+  assert.equal(planFinals([], valuesOf, 3), null);
+});
+const GRADE_MIN = { "A+": 93, A: 85, "B+": 75, B: 65, "C+": 60, C: 50, D: 40 };
+const POINTS = { "A+": 4.5, A: 4, "B+": 3.5, B: 3, "C+": 2.75, C: 2.5, D: 2 };
