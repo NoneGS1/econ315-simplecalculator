@@ -7,7 +7,7 @@ import { PASS, fmt } from "/calc.js";
 import { COURSES, GRADES, TERM, courseFor, courseTotal, finalNeeded, gpa, letterFor } from "/courses.js";
 import {
   ATTENDANCE, HeroError, admissionOf, creditLookup, currentSemester, dataLayout, examNeeded, gpaMark, gpaOf, heroCredits,
-  heroGradebook, heroLogin, heroProfile, heroSemesters, heroSubjectInfo, holdEarlyFinal, isPassFail, passNeeded, passedOf, semesterOpen,
+  heroGradebook, heroLogin, heroProfile, heroScores, heroSemesters, heroSubjectInfo, holdEarlyFinal, isPassFail, passNeeded, passedOf, semesterOpen,
   termOf,
 } from "/hero.js";
 
@@ -376,32 +376,70 @@ function ourPrediction(s, g) {
   return { c, total, grade: letterFor(total), next: nextGrade(c, total) };
 }
 
-// Hero's midterm for one of our courses (the first one in this term's
-// gradebook on the phone), or null.
-function heroMidterm(c) {
-  if (!hero.login) return null;
+// The Grades tab's scores that Hero has for one of our courses (see
+// heroScores), from this term's gradebook on the phone: [{ key, i, v }].
+function heroScoresOf(c) {
+  if (!hero.login) return [];
   for (const sem of hero.cache.semesters) {
     if (!isOurTerm(sem)) continue;
     const s = hero.cache.books[sem.id]?.subjects?.find((x) => x.course === c.id);
-    const m = s?.grades.periods.map((p) => p.midterm).find((v) => v !== null);
-    if (typeof m === "number" && m >= 0 && m <= 100) return m;
+    if (s) return heroScores(c, s);
   }
-  return null;
+  return [];
 }
-// Our courses whose midterm in Hero isn't the one in the Grades tab: [{ c, m }].
-const newMidterms = (only = COURSES) => only.flatMap((c) => {
-  const m = heroMidterm(c);
-  return m === null || scoresOf(c).values.midterm === m ? [] : [{ c, m }];
-});
-// Puts Hero's midterms in the Grades tab (all of them, or one course's).
-function useHeroMidterms(id) {
-  const found = newMidterms(id ? COURSES.filter((c) => c.id === id) : COURSES);
+const storedOf = (c, { key, i }) => (i === undefined ? scoresOf(c).values[key] : scoresOf(c).values[key]?.[i]) ?? null;
+function setScore(c, { key, i, v }) {
+  const values = scoresOf(c).values;
+  if (i === undefined) values[key] = v;
+  else (values[key] ??= [])[i] = v;
+}
+const partOf = (c, key) => c.parts.find((p) => p.key === key);
+const scoreLabel = (c, e) => `${partOf(c, e.key)?.label ?? e.key}${e.i === undefined ? "" : ` ${e.i + 1}`}`;
+// Hero's scores that differ from what the student typed: [{ c, key, i, v }].
+const heroDiffs = (only = COURSES) => only.flatMap((c) => heroScoresOf(c)
+  .filter((e) => { const x = storedOf(c, e); return x !== null && x !== e.v; }).map((e) => ({ c, ...e })));
+// Empty boxes in the Grades tab take Hero's scores on their own. True when
+// something was filled in.
+function fillFromHero() {
+  let filled = false;
+  for (const c of COURSES) {
+    for (const e of heroScoresOf(c)) {
+      if (storedOf(c, e) !== null) continue;
+      setScore(c, e);
+      filled = true;
+    }
+  }
+  if (filled) save();
+  return filled;
+}
+// Puts Hero's scores in instead of the ones typed (every course's, or one's).
+function useHeroScores(id) {
+  const found = heroDiffs(id ? COURSES.filter((c) => c.id === id) : COURSES);
   if (!found.length) return;
-  for (const { c, m } of found) scoresOf(c).values.midterm = m;
+  for (const e of found) setScore(e.c, e);
   save();
   haptic.done();
   render({ animate: false });
 }
+// "Midterm, Quizzes 1–5": the boxes that hold Hero's scores.
+function fromHeroLine(c) {
+  const same = heroScoresOf(c).filter((e) => storedOf(c, e) === e.v);
+  const byKey = new Map();
+  for (const e of same) byKey.set(e.key, [...(byKey.get(e.key) ?? []), e.i]);
+  return [...byKey].map(([key, is]) => {
+    const p = partOf(c, key);
+    if (is[0] === undefined) return p.label;
+    const runs = [];
+    for (const i of is.sort((a, b) => a - b)) {
+      const last = runs.at(-1);
+      if (last && i === last[1] + 1) last[1] = i;
+      else runs.push([i, i]);
+    }
+    const nums = runs.map(([a, b]) => (a === b ? `${a + 1}` : `${a + 1}–${b + 1}`)).join(", ");
+    return `${is.length === 1 ? p.label : plural(p.label)} ${nums}`;
+  }).join(", ");
+}
+const diffList = (found) => found.map((e) => `${scoreLabel(e.c, e).toLowerCase()}: ${fmt(e.v)}`).join(", ");
 
 // "Game Theory", "Game Theory and Management", "A, B and C".
 const andList = (names) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
@@ -1003,8 +1041,9 @@ function examCard(g, columns, pf = false) {
 // then Hero's own numbers, as Hero has them.
 function ourCourseCards(ours, g, credits) {
   const { c } = ours;
-  const pull = newMidterms([c]).map(({ m }) =>
-    `<button class="link-btn" data-action="use-midterm" data-id="${c.id}">Use Hero's midterm, ${fmt(m)}, in the Grades tab</button>`).join("");
+  const diffs = heroDiffs([c]);
+  const pull = !diffs.length ? "" : `<button class="link-btn" data-action="use-hero" data-id="${c.id}">Use Hero's ${
+    diffs.length === 1 ? `${scoreLabel(c, diffs[0]).toLowerCase()}, ${fmt(diffs[0].v)},` : `marks (${diffs.length})`} in the Grades tab</button>`;
   const edit = (label) => `${pull}<button class="link-btn" data-course="${c.id}">${label}</button>`;
   const head = `<h2 class="section-head">Predicted grade${credits ? `<span class="aside">${pluralize(credits, "credit")}</span>` : ""}</h2>`;
   const grade = ours.total === null
@@ -1191,6 +1230,7 @@ async function loadHero({ force = false } = {}) {
         hero.raw = { ...hero.raw, ...got.raw };
         hero.cache.books[sem.id] = { subjects: got.subjects, columns: got.columns, at: Date.now() };
         saveHeroCache();
+        if (isOurTerm(sem) && nav.tab === "hero" && !nav.course) fillFromHero(); // not under the student's typing
       } finally {
         hero.loading.delete(sem.id);
       }
@@ -1317,6 +1357,7 @@ async function loadHeroHistory({ credits = false } = {}) {
           if (hero.login?.token !== token) return;
           hero.cache.books[sem.id] = { subjects: got.subjects, columns: got.columns, at: Date.now() };
           saveHeroCache();
+          if (isOurTerm(sem) && nav.tab === "hero" && !nav.course) fillFromHero(); // not under the student's typing
           changed = true;
         } catch (e) {
           // Logged out or offline: stop. Anything else: on to the next semester.
@@ -1689,7 +1730,7 @@ document.addEventListener("click", (e) => {
   }
   const action = e.target.closest("[data-action]")?.dataset.action;
   if (action === "back") back();
-  if (action === "use-midterm") useHeroMidterms(e.target.closest("[data-action]").dataset.id);
+  if (action === "use-hero") useHeroScores(e.target.closest("[data-action]").dataset.id);
   if (action === "home") attempt(() => tg.addToHomeScreen());
   if (action === "recheck") {
     haptic.tap();
@@ -1743,14 +1784,16 @@ function courseRow(c, totals) {
       ${chevron}</button>`;
 }
 
-// On the Grades tab: one tap puts the midterms Hero has in.
-function midtermsRow() {
-  const found = newMidterms();
+// On the Grades tab: Hero's scores that differ from the ones typed, and one
+// tap to use them.
+function heroRow() {
+  const found = heroDiffs();
   if (!found.length) return "";
-  const list = found.map(({ c, m }) => `${c.short} ${fmt(m)}`).join(" · ");
-  return `<section class="card list icons"><button class="row" data-action="use-midterm">
+  const byCourse = COURSES.map((c) => [c, found.filter((e) => e.c === c)]).filter(([, es]) => es.length);
+  const list = byCourse.map(([c, es]) => `${c.short} — ${diffList(es)}`).join(" · ");
+  return `<section class="card list icons"><button class="row" data-action="use-hero">
       <div class="tile hero">${icon("cap")}</div>
-      <div class="body"><div class="t">Use your ${found.length === 1 ? "midterm" : "midterms"} from Hero</div><div class="s">${esc(list)}</div></div>
+      <div class="body"><div class="t">Hero has different marks</div><div class="s">${esc(list)}</div></div>
       <span class="val">Use</span></button></section>`;
 }
 
@@ -1784,7 +1827,7 @@ function renderGrades() {
     ${summary}
     <h2 class="section-head">Courses${g === null ? "" : '<span class="aside">Next grade</span>'}</h2>
     <section class="card list badges">${rows}</section>
-    ${midtermsRow()}
+    ${heroRow()}
     <p class="note">Not graded yet counts as ${state.ungraded ? "full marks" : "zero"}. You can change this in any course.</p>
     <div id="soon"></div>
     <div id="home-screen">${homeScreenRow()}</div>
@@ -2020,6 +2063,17 @@ function partField(p, s) {
         placeholder="${p.bonus ? "0" : "–"}" value="${show(s.values[p.key])}"></div>`;
 }
 
+// On a course page: Hero's scores that differ from the ones typed (one tap
+// uses them), and which boxes hold Hero's scores.
+function heroPull(c) {
+  const diffs = heroDiffs([c]);
+  const from = fromHeroLine(c);
+  const pull = !diffs.length ? "" : `<button class="hero-pull" data-action="use-hero" data-id="${c.id}">
+      <span>Hero has ${diffs.map((e) => `${esc(scoreLabel(c, e).toLowerCase())}: <b>${fmt(e.v)}</b>`).join(", ")}</span>
+      <span class="val">${diffs.length === 1 ? "Use it" : "Use them"}</span></button>`;
+  return pull + (from ? `<p class="hero-from">From Hero: ${esc(from)}</p>` : "");
+}
+
 function renderCourse(c) {
   const s = scoresOf(c);
   view.innerHTML = `
@@ -2031,8 +2085,7 @@ function renderCourse(c) {
 
     <h2 class="section-head">Your scores<button data-action="clear">Clear</button></h2>
     <section class="card">
-      ${newMidterms([c]).map(({ m }) => `<button class="hero-pull" data-action="use-midterm" data-id="${c.id}">
-        <span>Hero has your midterm: <b>${fmt(m)}</b></span><span class="val">Use it</span></button>`).join("")}
+      ${heroPull(c)}
       ${c.parts.map((p) => partField(p, s)).join("")}
       <div class="setting"><span>Not graded yet counts as</span>
         <span class="seg" role="group" aria-label="Not graded yet counts as">
@@ -2239,6 +2292,7 @@ if (inTg) {
   }));
 }
 
+fillFromHero(); // Hero's scores read on an earlier visit
 render({ animate: false });
 if (device) restoreFromDevice();
 loadData().then((r) => {

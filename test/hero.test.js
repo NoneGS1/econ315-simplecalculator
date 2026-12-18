@@ -6,10 +6,10 @@ import assert from "node:assert/strict";
 
 import {
   HERO_API, HeroError, admissionOf, columnsOf, creditLookup, currentSemester, dataLayout, examNeeded, finalFrom, gpaMark,
-  gpaOf, gradePoints, heroCredits, heroGradebook, heroLogin, heroProfile, heroSemesters, heroSubjectInfo, holdEarlyFinal, isPassFail, nameKey,
+  gpaOf, gradePoints, heroCredits, heroGradebook, heroLogin, heroProfile, heroScores, heroSemesters, heroSubjectInfo, holdEarlyFinal, isPassFail, nameKey,
   passNeeded, passedOf, readCredits, readGradebook, readProfile, readSubjectInfo, semesterList, semesterOpen, termOf,
 } from "../public/hero.js";
-import { GRADES } from "../public/courses.js";
+import { COURSES, GRADES } from "../public/courses.js";
 
 const NOW = Date.parse("2026-12-17T10:00:00Z");
 const sec = (iso) => Date.parse(iso) / 1000;
@@ -584,4 +584,27 @@ test("heroProfile reads the student ID from Hero's profile, with the login token
   assert.equal(calls[0].headers.Authorization, "Bearer tok");
   const expired = fakeHero({ [path]: [401, { message: "Unauthorized" }] });
   await assert.rejects(heroProfile("tok", { fetchFn: expired.fetchFn }), (e) => e.kind === "expired");
+});
+
+test("heroScores: the midterm, and the marked lessons as a course's quizzes or projects, oldest first", () => {
+  const course = (id) => COURSES.find((c) => c.id === id);
+  const lesson = (day, mark, name = "Laboratory", control = null) => ({ at: Date.parse(`2026-${day}T09:00:00Z`) / 1000, name, control, status: 1, mark, selfStudy: 90, homework: null });
+  const grades = (midterm) => ({ periods: [{ average: 80, selfStudy: null, midterm, rating: 80 }] });
+  // Newest first, as readGradebook gives them.
+  const lessons = [
+    lesson("12-04", 90), lesson("11-20", 70.5), lesson("11-04", 77, "Lecture № 15", "Mid Term Exam"),
+    lesson("10-23", null), lesson("10-09", 60), lesson("09-25", 95),
+  ];
+  assert.deepEqual(heroScores(course("cp2"), { grades: grades(null), lessons }), [
+    { key: "midterm", v: 77 }, { key: "quiz", i: 0, v: 95 }, { key: "quiz", i: 1, v: 60 }, { key: "quiz", i: 2, v: 70.5 }, { key: "quiz", i: 3, v: 90 },
+  ]);
+  // Hero's midterm column comes first; projects stop at 4; exams are left out.
+  const many = [lesson("12-20", 66, "Final exam"), ...Array.from({ length: 6 }, (_, k) => lesson(`10-${10 + k}`, 50 + k))];
+  assert.deepEqual(heroScores(course("ce"), { grades: grades(83), lessons: many }), [
+    { key: "midterm", v: 83 }, ...[50, 51, 52, 53].map((v, i) => ({ key: "project", i, v })),
+  ]);
+  // Other courses: only the midterm, whatever lessons are marked.
+  for (const id of ["gt", "mgt", "em"]) assert.deepEqual(heroScores(course(id), { grades: grades(64), lessons }), [{ key: "midterm", v: 64 }], id);
+  assert.deepEqual(heroScores(course("em"), { grades: grades(null), lessons: [lesson("10-01", 88)] }), []);
+  assert.deepEqual(heroScores(course("gt"), null), []);
 });

@@ -11,6 +11,8 @@ const syllabus = (msg) => `https://t.me/c/3803621408/5/${msg}`;
 // A part is one graded item. `count` makes it a group of equal items
 // (e.g. 6 quizzes); `best` keeps only the best N of them. `keywords` are the
 // words that mark a topic name or a deadline title as being about the course.
+// `heroLessons` names the part that the marked lessons in Hero are (see
+// heroScores in hero.js); every course's midterm comes from Hero too.
 // The term these courses are for.
 export const TERM = "Fall 2026";
 
@@ -46,6 +48,7 @@ export const COURSES = [
       { key: "midterm", label: "Midterm", weight: 30 },
       { key: "quiz", label: "Quiz", weight: 30, count: 6, best: 5 },
     ],
+    heroLessons: "quiz", // the marked labs
     note: "Quizzes: the best 5 of 6 count",
   },
   {
@@ -60,6 +63,7 @@ export const COURSES = [
       { key: "project", label: "Group project", weight: 24, count: 4 },
       { key: "midterm", label: "Midterm", weight: 25 },
     ],
+    heroLessons: "project",
     note: "Group projects are 6% each",
   },
   {
