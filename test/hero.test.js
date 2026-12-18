@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 
 import {
   HERO_API, HeroError, admissionOf, columnsOf, creditLookup, currentSemester, dataLayout, examNeeded, finalFrom, gpaMark,
-  gpaOf, gradePoints, heroCredits, heroGradebook, heroLogin, heroProfile, heroScores, heroSemesters, heroSubjectInfo, holdEarlyFinal, isPassFail, nameKey,
+  gpaOf, gradePoints, heroCredits, heroAttend, heroGradebook, heroLogin, heroProfile, heroScores, heroSemesters, heroSubjectInfo, holdEarlyFinal, isAttendanceQr, isPassFail, readAttendance, nameKey,
   passNeeded, passedOf, readCredits, readGradebook, readProfile, readSubjectInfo, semesterList, semesterOpen, termOf,
 } from "../public/hero.js";
 import { COURSES, GRADES } from "../public/courses.js";
@@ -372,6 +372,8 @@ test("readSubjectInfo reads a course's final control and credits", () => {
 
 test("isPassFail: by the course's final control, and History of Uzbekistan always", () => {
   assert.equal(isPassFail("History of Uzbekistan"), true);
+  assert.equal(isPassFail("First Principles of NewUU", ["Exam"]), true);
+  assert.equal(isPassFail("First principles of New UU"), true);
   assert.equal(isPassFail("  history of uzbekistan  ", ["Exam"]), true);
   assert.equal(isPassFail("O‘zbekiston tarixi"), true);
   assert.equal(isPassFail("История Узбекистана"), true);
@@ -607,4 +609,45 @@ test("heroScores: the midterm, and the marked lessons as a course's quizzes or p
   for (const id of ["gt", "mgt", "em"]) assert.deepEqual(heroScores(course(id), { grades: grades(64), lessons }), [{ key: "midterm", v: 64 }], id);
   assert.deepEqual(heroScores(course("em"), { grades: grades(null), lessons: [lesson("10-01", 88)] }), []);
   assert.deepEqual(heroScores(course("gt"), null), []);
+});
+
+test("isAttendanceQr: only Hero's own attendance links", () => {
+  assert.equal(isAttendanceQr(`${HERO_API}/q-r/code?code=abc123`), true);
+  assert.equal(isAttendanceQr(` ${HERO_API}/q-r/code/abc `), true);
+  for (const text of [
+    "https://example.com/v1/q-r/code?code=abc", `${HERO_API}/users/current`, "http://api.newuzbekistan.hero.study/v1/q-r/code?x=1",
+    "https://api.newuzbekistan.hero.study.example.com/v1/q-r/code", "not a link", "", null,
+  ]) assert.equal(isAttendanceQr(text), false, String(text));
+});
+
+test("readAttendance reads Hero's answer the way its result page does", () => {
+  const data = { subject: "Game Theory for Economics", stream: "x", event_type: 0, begin_time: 1765000000, end_time: 1765004800, time: "", status: 1 };
+  assert.deepEqual(readAttendance({ result: "success", data }),
+    { status: 1, subject: "Game Theory for Economics", type: "Lecture", begin: 1765000000, end: 1765004800, time: null });
+  assert.equal(readAttendance({ status: "success", data: { ...data, status: 2, event_type: 2 } }).type, "Laboratory");
+  assert.equal(readAttendance({ result: "success", data: { ...data, status: 0 } }).status, 0);
+  assert.equal(readAttendance({ result: "success", data: { ...data, status: 4 } }).status, 4);
+  for (const raw of [{ result: "failed", data }, { result: "success" }, { result: "success", data: { ...data, subject: "" } }, null,
+    { result: "success", data: { ...data, status: 9 } }]) assert.equal(readAttendance(raw).status, 3);
+});
+
+test("heroAttend opens the scanned link as it is, with the login, and nothing else", async () => {
+  const calls = [];
+  const fetchFn = async (url, init) => {
+    calls.push({ url, ...init });
+    return new Response(JSON.stringify({ result: "success", data: { subject: "Econometrics", event_type: 1, status: 1 } }), { status: 200 });
+  };
+  const link = `${HERO_API}/q-r/code?code=abc123`;
+  const { scan } = await heroAttend("tok", link, { fetchFn });
+  assert.equal(scan.status, 1);
+  assert.equal(scan.type, "Practice");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, link);
+  assert.equal(calls[0].method, "GET");
+  assert.equal(calls[0].headers.Authorization, "Bearer tok");
+  assert.equal(calls[0].body, undefined);
+  await assert.rejects(heroAttend("tok", "https://example.com/v1/q-r/code?code=1", { fetchFn }), (e) => e.kind === "qr");
+  assert.equal(calls.length, 1);
+  const expired = async () => new Response(JSON.stringify({ message: "Unauthorized" }), { status: 401 });
+  await assert.rejects(heroAttend("tok", link, { fetchFn: expired }), (e) => e.kind === "expired");
 });

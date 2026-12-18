@@ -6,9 +6,14 @@ Newest first. Each entry links to its pull request.
 ## 2026-12-18
 
 ### Added
+- **Scan attendance from the class app** ([#25](https://github.com/NoneGS1/econ315-simplecalculator/pull/25)): the Hero tab has a **Scan attendance** button (in Telegram on your phone). Scan the QR code shown in class and the app tells you what Hero says: present, late, not started yet, or not a valid code. It works like Hero's own scanner, with your Hero login, just faster.
+- **New marks from Hero** ([#25](https://github.com/NoneGS1/econ315-simplecalculator/pull/25)): marks that came in since you last looked are tagged **New** in the Hero tab, and its icon shows how many courses have new marks. Opening a course marks them as seen.
 - **Quizzes and projects from Hero** ([#24](https://github.com/NoneGS1/econ315-simplecalculator/pull/24)): the Grades tab now takes more than the midterm from Hero. Programming 2's labs fill its quizzes and Circular Economy's marked lessons fill its group projects, in date order. Every course's midterm comes from Hero too.
   - Empty boxes fill in on their own, and each course page says which boxes are from Hero.
   - Where you typed something different, **Hero has different marks** shows what differs, and one tap uses Hero's. Nothing you typed changes without that tap.
+
+### Fixed
+- **First Principles of NewUU is pass/fail** ([#25](https://github.com/NoneGS1/econ315-simplecalculator/pull/25)): it now shows P or F and doesn't count toward the GPA, like History of Uzbekistan.
 
 ## 2026-12-17
 

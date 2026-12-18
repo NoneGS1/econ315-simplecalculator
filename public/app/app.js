@@ -7,7 +7,7 @@ import { PASS, fmt } from "/calc.js";
 import { COURSES, GRADES, TERM, courseFor, courseTotal, finalNeeded, gpa, letterFor } from "/courses.js";
 import {
   ATTENDANCE, HeroError, admissionOf, creditLookup, currentSemester, dataLayout, examNeeded, gpaMark, gpaOf, heroCredits,
-  heroGradebook, heroLogin, heroProfile, heroScores, heroSemesters, heroSubjectInfo, holdEarlyFinal, isPassFail, passNeeded, passedOf, semesterOpen,
+  heroAttend, heroGradebook, heroLogin, heroProfile, heroScores, heroSemesters, heroSubjectInfo, holdEarlyFinal, isAttendanceQr, isPassFail, SCAN_STATUS, passNeeded, passedOf, semesterOpen,
   termOf,
 } from "/hero.js";
 
@@ -138,6 +138,7 @@ const ICONS = {
   refresh: '<path d="M20.5 12a8.5 8.5 0 1 1-2.5-6"/><path d="M20.5 3.5V8H16"/>',
   chevron: '<path d="m9 6 6 6-6 6"/>',
   back: '<path d="m15 5-7 7 7 7"/>',
+  qr: '<rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1.2"/><rect x="14" y="3.5" width="6.5" height="6.5" rx="1.2"/><rect x="3.5" y="14" width="6.5" height="6.5" rx="1.2"/><path d="M14 14h2.5v2.5H14zM20.5 14v.01M14 20.5h.01M17.5 20.5h3v-3"/>',
   gradebook: '<rect x="4.5" y="3.5" width="15" height="18" rx="2.5"/><path d="M9 3.5V2.5h6v1"/><path d="m8.5 12.5 2.3 2.3 4.7-4.7"/>',
 };
 const icon = (name, cls = "") =>
@@ -277,6 +278,7 @@ const HERO_KEY = "hero-v1"; // { token, email }
 // { semesters, listAt, credits: { ids, names, at }, books: { [semester id]: { subjects, columns, at } },
 //   info: { "<subject id>:<load id>": { controls, credits, at }, or { failed, at } } }
 const HERO_CACHE_KEY = "hero-cache-v5";
+const HERO_SEEN_KEY = "hero-seen-v1";
 const HERO_FRESH = 10 * 60e3; // the chosen semester's grades are read again after this long
 const HERO_PAST_FRESH = 3 * DAY; // the other semesters' (for the GPA) after this long
 const HERO_LIST_FRESH = 6 * 3600e3; // the lists of semesters and subjects rarely change
@@ -324,6 +326,10 @@ const hero = {
   raw: null, // Hero's last answers, kept in memory for "Copy data layout"
   layout: null, // the layout text, when the clipboard isn't available
   copied: false,
+  scan: null, // the last QR scan: { busy } or { result, at } or { error }
+  seen: isMap(readJson(HERO_SEEN_KEY)) ? readJson(HERO_SEEN_KEY) : {}, // see newMarks
+  freshFor: null, // the course page showing what's new (see renderHeroSubject)
+  fresh: new Set(),
 };
 
 function saveHeroCache() {
@@ -553,9 +559,11 @@ function subjectRow(s, sem, columns, sum = summary(s, sem, columns)) {
         : n.need === 0 ? `<small>${n.label}</small><span class="muted">any score</span>`
           : `<small>${n.label} needs</small><b>${fmt(n.need)}</b>`}</div>`;
   const absences = absenceLine(s, sum.g.final !== null);
+  const fresh = newList(newMarks(sem.id, s));
+  const news = fresh.length ? `<div class="s new-line"><span class="new-tag">New</span>${esc(fresh.slice(0, 2).join(", "))}${fresh.length > 2 ? ` +${fresh.length - 2}` : ""}</div>` : "";
   return `<button class="row course" data-subject="${esc(subjectKey(sem, s))}">
       ${lead}
-      <div class="body"><div class="t">${esc(c ? c.short : s.name)}</div><div class="s">${esc(sum.text)}</div>${absences ? `<div class="s">${absences}</div>` : ""}</div>
+      <div class="body"><div class="t">${esc(c ? c.short : s.name)}</div><div class="s">${esc(sum.text)}</div>${absences ? `<div class="s">${absences}</div>` : ""}${news}</div>
       ${next}${chevron}</button>`;
 }
 
@@ -576,6 +584,124 @@ function heroForm() {
       <button class="link-btn" data-action="hero-cancel">Cancel</button>
     </section>`;
 }
+
+// ---- attendance QR codes -------------------------------------------------------
+// Telegram's QR scanner (its phone apps only) reads the code shown in class;
+// the app then opens it with the student's Hero login, as Hero's own scanner
+// does (see isAttendanceQr). Nothing about it goes to the bot.
+const canScan = () => can("6.4") && typeof tg.showScanQrPopup === "function"
+  && !/^(tdesktop|macos|web|weba|webk|unigram)$/i.test(tg.platform ?? "");
+function startScan() {
+  haptic.tap();
+  attempt(() => tg.showScanQrPopup({ text: "Point at the attendance QR code" }, (text) => {
+    if (isAttendanceQr(text)) attend(text);
+    else {
+      hero.scan = { error: "That isn't a Hero attendance code. Scan the one shown in class." };
+      haptic.warn();
+      paintHero();
+    }
+    return true; // closes the scanner
+  }));
+}
+async function attend(link) {
+  const token = hero.login?.token;
+  if (!token) return;
+  hero.scan = { busy: true };
+  paintHero();
+  try {
+    const { scan } = await heroAttend(token, link);
+    if (hero.login?.token !== token) return;
+    hero.scan = { result: scan, at: Date.now() };
+    if (scan.status === 1 || scan.status === 2) {
+      haptic.done();
+      loadHero({ force: true }); // the attendance in the list
+    } else haptic.warn();
+  } catch (e) {
+    if (hero.login?.token !== token) return;
+    haptic.warn();
+    if (e.kind === "expired") {
+      hero.scan = null;
+      heroFailed(e, token);
+    } else hero.scan = { error: e instanceof HeroError ? e.message : "Couldn't reach Hero. Try again." };
+  }
+  paintHero();
+}
+const SCAN_ICON = { ok: "✓", late: "⏱", wait: "⏳", excused: "ℹ", bad: "✕" };
+function scanCard() {
+  const button = canScan() ? `<section class="card list icons"><button class="row" data-action="hero-scan"${hero.scan?.busy ? " disabled" : ""}>
+      <div class="tile qr">${icon("qr")}</div>
+      <div class="body"><div class="t">Scan attendance</div><div class="s">The QR code shown in class, with your Hero login</div></div>
+      <span class="val">${hero.scan?.busy ? "Checking…" : "Scan"}</span></button></section>` : "";
+  const sc = hero.scan;
+  if (!sc || sc.busy) return button;
+  if (sc.error) return `${button}<p class="note bad-note">⚠️ ${esc(sc.error)}</p>`;
+  const r = sc.result;
+  const info = SCAN_STATUS[r.status];
+  const when = r.begin ? `${heroTime(r.begin)}${r.end ? `–${heroTime(r.end)}` : ""}` : r.time;
+  const what = [r.subject, r.type, when].filter(Boolean).join(" · ");
+  return `${button}<section class="card scan-res ${info.kind}" role="status">
+      <div class="scan-ic" aria-hidden="true">${SCAN_ICON[info.kind]}</div>
+      <div class="body"><b>${esc(info.title)}</b><p>${esc(info.text)}</p>${what ? `<p class="scan-what">${esc(what)}</p>` : ""}
+        <p class="scan-at">Scanned at ${heroTime(sc.at / 1000)}</p></div>
+      <button class="scan-x" data-action="hero-scan-close" aria-label="Close">✕</button>
+    </section>`;
+}
+
+// ---- what's new in Hero ------------------------------------------------------------
+// Every mark of a course, each with a key that changes with its value. The
+// keys seen are kept on the phone per semester and course (hero.seen); a
+// semester read for the first time counts as seen, so connecting doesn't
+// mark everything new. Opening a course marks it seen.
+function markItems(s) {
+  const out = [];
+  const add = (key, label, v) => v !== null && v !== undefined && out.push({ key, label, v });
+  for (const l of s.lessons ?? []) {
+    const name = l.control ?? l.name ?? "Class";
+    add(`l|${l.at}|${l.mark}`, name, l.mark);
+    add(`s|${l.at}|${l.selfStudy}`, `${name}, self-study`, l.selfStudy);
+    add(`h|${l.at}|${l.homework}`, `${name}, homework`, l.homework);
+  }
+  const g = s.grades;
+  const many = g.periods.length > 1;
+  g.periods.forEach((p, i) => COLUMNS.forEach(([k, label]) => add(`g|${i}|${k}|${p[k]}`, many ? `${label}, period ${i + 1}` : label, p[k])));
+  add(`a|${g.admission}`, "Admission rating", g.admission);
+  add(`e|${g.exam}`, "Exam", g.exam);
+  add(`r|${g.retake}`, "Retake", g.retake);
+  add(`f|${g.final}`, "Final grade", g.final);
+  return out;
+}
+const saveSeen = () => writeJson(HERO_SEEN_KEY, hero.seen);
+// A semester's courses read for the first time count as seen.
+function baselineSeen(semId) {
+  const book = hero.cache.books[semId];
+  if (!book?.subjects) return;
+  const seen = (hero.seen[semId] ??= {});
+  let changed = false;
+  for (const s of book.subjects) {
+    if (seen[s.name]) continue;
+    seen[s.name] = markItems(s).map((x) => x.key);
+    changed = true;
+  }
+  for (const id of Object.keys(hero.seen)) if (!hero.cache.books[id]) { delete hero.seen[id]; changed = true; }
+  if (changed) saveSeen();
+}
+function newMarks(semId, s) {
+  const seen = hero.seen[semId]?.[s.name];
+  if (!seen) return [];
+  const known = new Set(seen);
+  return markItems(s).filter((x) => !known.has(x.key));
+}
+function markSeen(semId, s) {
+  (hero.seen[semId] ??= {})[s.name] = markItems(s).map((x) => x.key);
+  saveSeen();
+}
+// Courses with new marks this semester (the dot on the Hero tab).
+function heroNewCount() {
+  const sem = currentSemester(hero.cache.semesters);
+  const book = sem && hero.login ? hero.cache.books[sem.id] : null;
+  return book?.subjects?.filter((s) => newMarks(sem.id, s).length).length ?? 0;
+}
+const newList = (items) => items.map((x) => `${x.label}: ${fmt(x.v)}`);
 
 function heroPage() {
   const head = `<header class="page-head"><h1 class="title">Hero</h1>
@@ -626,7 +752,7 @@ function heroPage() {
   const layout = hero.layout === null ? ""
     : `<textarea class="layout" readonly aria-label="Data layout">${esc(hero.layout)}</textarea>
       <p class="note">Copy this and send it to whoever works on the bot. It has the layout of Hero's data, without your grades or name.</p>`;
-  return `${head}${gpa}${picker}${body}
+  return `${head}${scanCard()}${gpa}${picker}${body}
     <div class="sync"><span>${status}</span>
       <button class="btn ghost${busy ? " spin" : ""}" data-action="hero-refresh"${busy ? " disabled" : ""}>${icon("refresh")}Refresh</button></div>
     <div class="hero-links">
@@ -1133,6 +1259,7 @@ function attendanceCard(s) {
 
 // A lesson with a mark (or only a self-study or homework mark).
 function markRow(l) {
+  const fresh = hero.fresh.has(`l|${l.at}|${l.mark}`) || hero.fresh.has(`s|${l.at}|${l.selfStudy}`) || hero.fresh.has(`h|${l.at}|${l.homework}`);
   const [mark, kind] = l.mark !== null ? [l.mark, null] : l.selfStudy !== null ? [l.selfStudy, "Self-study"] : [l.homework, "Homework"];
   const sub = [
     kind,
@@ -1143,7 +1270,7 @@ function markRow(l) {
     MISSED[l.status]?.[0] ?? null,
   ].filter(Boolean).join(" · ");
   return `<div class="row static">${dayCol(l.at)}
-      <div class="body"><div class="t">${esc(l.control ?? l.name ?? "Class")}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ""}</div>
+      <div class="body"><div class="t">${esc(l.control ?? l.name ?? "Class")}${fresh ? '<span class="new-tag">New</span>' : ""}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ""}</div>
       ${markPill(mark)}</div>`;
 }
 
@@ -1157,6 +1284,20 @@ function marksCard(s) {
 // the Grades tab's prediction instead), the exam score each grade needs, its
 // attendance and its marks.
 function renderHeroSubject({ sem, book, s }) {
+  // What's new since the last visit stays marked while this page is open.
+  const pageKey = subjectKey(sem, s);
+  if (hero.freshFor !== pageKey) {
+    const fresh = newMarks(sem.id, s);
+    hero.freshFor = pageKey;
+    hero.fresh = new Set(fresh.map((x) => x.key));
+    hero.freshList = newList(fresh);
+    markSeen(sem.id, s);
+    renderTabbar();
+  } else if (newMarks(sem.id, s).length) {
+    for (const x of newMarks(sem.id, s)) { hero.fresh.add(x.key); hero.freshList.push(newList([x])[0]); }
+    markSeen(sem.id, s);
+  }
+  const news = hero.freshList?.length ? `<section class="card new-card"><span class="new-tag">New</span>${esc(hero.freshList.join(", "))}</section>` : "";
   const c = s.course ? courseById(s.course) : null;
   const g = gradesOf(s, sem);
   const ours = ourPrediction(s, g);
@@ -1187,6 +1328,7 @@ function renderHeroSubject({ sem, book, s }) {
       <div class="name"><b>${esc(c ? `${c.emoji} ${c.short}` : s.name)}</b><small>${esc([semName(sem), c?.code].filter(Boolean).join(" · "))}</small></div>
       ${pill}
     </header>
+    ${news}
     ${cards}
     ${attendanceCard(s)}
     ${marksCard(s)}
@@ -1230,6 +1372,7 @@ async function loadHero({ force = false } = {}) {
         hero.raw = { ...hero.raw, ...got.raw };
         hero.cache.books[sem.id] = { subjects: got.subjects, columns: got.columns, at: Date.now() };
         saveHeroCache();
+        baselineSeen(sem.id);
         if (isOurTerm(sem) && nav.tab === "hero" && !nav.course) fillFromHero(); // not under the student's typing
       } finally {
         hero.loading.delete(sem.id);
@@ -1240,6 +1383,7 @@ async function loadHero({ force = false } = {}) {
     return;
   } finally {
     paintHero();
+    renderTabbar(); // new marks
   }
   loadHeroProfile(token);
   loadHeroHistory({ credits: force });
@@ -1357,6 +1501,7 @@ async function loadHeroHistory({ credits = false } = {}) {
           if (hero.login?.token !== token) return;
           hero.cache.books[sem.id] = { subjects: got.subjects, columns: got.columns, at: Date.now() };
           saveHeroCache();
+          baselineSeen(sem.id);
           if (isOurTerm(sem) && nav.tab === "hero" && !nav.course) fillFromHero(); // not under the student's typing
           changed = true;
         } catch (e) {
@@ -1407,6 +1552,10 @@ function forgetHero() {
   hero.historyError = false;
   hero.infoFails = 0;
   hero.raw = null;
+  hero.scan = null;
+  hero.seen = {};
+  hero.freshFor = null;
+  writeJson(HERO_SEEN_KEY, null);
   hero.layout = null;
   hero.copied = false;
   writeJson(HERO_KEY, hero.email ? { email: hero.email } : null);
@@ -1449,6 +1598,11 @@ document.addEventListener("click", (e) => {
     hero.error = null;
     paintHero();
     if (hero.form) $("[data-form=hero] input[name=email]")?.focus();
+  }
+  if (action === "hero-scan") startScan();
+  if (action === "hero-scan-close") {
+    hero.scan = null;
+    paintHero();
   }
   if (action === "hero-refresh") {
     haptic.tap();
@@ -1676,7 +1830,11 @@ function render({ animate = true } = {}) {
   renderId++;
   const course = COURSES.find((c) => c.id === nav.course);
   const subject = nav.tab === "hero" && nav.subject ? findHeroSubject(nav.subject) : null;
-  if (!subject) nav.subject = null;
+  if (!subject) {
+    nav.subject = null;
+    hero.freshFor = null; // what was new on a course page counts as seen now
+    hero.freshList = [];
+  }
   view.className = `view ${course || subject ? "detail" : nav.tab}`;
   if (course) renderCourse(course);
   else if (subject) renderHeroSubject(subject);
@@ -1698,6 +1856,7 @@ function renderTabbar() {
     <button class="tab" data-tab="${id}"${nav.tab === id ? ' aria-current="page"' : ""}>
       ${icon(ic)}<span>${label}</span>
       ${id === "deadlines" && soonCount ? `<i class="dot" title="Due within 3 days">${soonCount}</i>` : ""}
+      ${id === "hero" && heroNewCount() ? `<i class="dot info" title="Courses with new marks">${heroNewCount()}</i>` : ""}
     </button>`).join("");
 }
 
@@ -2293,7 +2452,9 @@ if (inTg) {
 }
 
 fillFromHero(); // Hero's scores read on an earlier visit
+for (const id of Object.keys(hero.cache.books)) baselineSeen(id);
 render({ animate: false });
+if (hero.login && nav.tab !== "hero") loadHero(); // new marks show on the Hero tab's icon (the Hero tab reads it itself)
 if (device) restoreFromDevice();
 loadData().then((r) => {
   soonCount = dueSoon(r).length;
