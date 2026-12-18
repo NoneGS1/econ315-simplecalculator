@@ -379,6 +379,73 @@ test("/api/deadlines and /api/recheck with a student ID", async () => {
   }
 });
 
+test("calendar feed: link, feed, student ID, new link and off", async () => {
+  const obj = new Store({ storage: { sql: sqlite() } });
+  const env = {
+    BOT_TOKEN: TOKEN, TIMEZONE: TZ,
+    STORE: { idFromName: () => "main", get: () => ({ fetch: (url, init) => obj.fetch(new Request(url, init)) }) },
+  };
+  obj.db.linkSheet({ chatId: -100, threadId: 77, url: LINK, label: "Final exams", anchor: "2027-01-04", tz: TZ, now: Date.now() - D, tabs: [{ gid: "555", text: WIDE }] });
+  obj.db.add({ chatId: -100, threadId: 5, title: "Homework 3, part 2", due: Date.now() + 2 * D });
+  obj.db.add({ chatId: -999, title: "Another group's deadline", due: Date.now() + 2 * D });
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const method = String(url).split("/").pop();
+    const p = JSON.parse(init?.body ?? "{}");
+    const result = method === "getChatMember" ? { status: p.chat_id === -100 ? "member" : "left" } : method === "getMe" ? { username: "Econ315Bot" } : true;
+    return Response.json({ ok: true, result });
+  };
+  try {
+    const call = (path, { headers = {}, method = "GET", body, init = true } = {}) => worker.fetch(new Request(`https://x.workers.dev${path}`, {
+      method, body: body && JSON.stringify(body), headers: { ...(init ? { "X-Telegram-Init-Data": initData() } : {}), ...headers },
+    }), env);
+
+    assert.equal((await call("/api/calendar")).status, 405);
+    assert.equal((await call("/api/calendar", { method: "POST", body: { action: "link" }, init: false })).status, 401);
+    assert.equal((await call("/api/calendar", { method: "POST", body: { action: "nope" } })).status, 400);
+    const first = await (await call("/api/calendar", { method: "POST", body: { action: "link" }, headers: { "X-Student-Id": "100003" } })).json();
+    const path = new URL(first.url).pathname;
+    assert.match(path, /^\/cal\/[A-Za-z0-9_-]{32}\.ics$/);
+    const again = await (await call("/api/calendar", { method: "POST", body: { action: "link" }, headers: { "X-Student-Id": "100003" } })).json();
+    assert.equal(again.url, first.url); // the same link every time
+
+    // The feed needs no Telegram login: the secret link is the key.
+    const res = await call(path, { init: false });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("Content-Type"), /^text\/calendar/);
+    const ics = await res.text();
+    assert.match(ics, /^BEGIN:VCALENDAR\r\n/);
+    assert.match(ics, /SUMMARY:Homework 3\\, part 2/);
+    assert.doesNotMatch(ics, /Another group/);
+    assert.match(ics, /LOCATION:UCA205/);
+    assert.match(ics, /LOCATION:MATH-B01/);
+    assert.equal(ics.split("BEGIN:VEVENT").length - 1, 3);
+
+    // The page for Apple Calendar hands over the webcal:// link.
+    const page = await (await call(path.replace(/\.ics$/, ""), { init: false })).text();
+    assert.ok(page.includes(`webcal://x.workers.dev${path}`));
+
+    // The app's student ID changes: the feed follows it.
+    await call("/api/deadlines", { headers: { "X-Student-Id": "100001" } });
+    const other = await (await call(path, { init: false })).text();
+    assert.match(other, /LOCATION:MATH 106/);
+    assert.doesNotMatch(other, /UCA205/);
+
+    // A new link: the old one stops working.
+    const fresh = await (await call("/api/calendar", { method: "POST", body: { action: "reset" } })).json();
+    assert.notEqual(fresh.url, first.url);
+    assert.equal((await call(path, { init: false })).status, 404);
+    assert.equal((await call(new URL(fresh.url).pathname, { init: false })).status, 200);
+
+    // Off: no link works.
+    assert.deepEqual(await (await call("/api/calendar", { method: "POST", body: { action: "off" } })).json(), { off: true });
+    assert.equal((await call(new URL(fresh.url).pathname, { init: false })).status, 404);
+    assert.equal((await call("/cal/not-a-token.ics", { init: false })).status, 404);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 test("commands and the menu button are registered again only after they change", async () => {
   const obj = new Store({ storage: { sql: sqlite() } });
   const env = {

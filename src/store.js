@@ -3,6 +3,7 @@
 // the tests use node:sqlite through a small adapter).
 
 import { InputError } from "../public/calc.js";
+import { newToken } from "./calendar.js";
 import { hashText, readSheet } from "./sheets.js";
 
 // A sheet is downloaded again at most this often, however many people tap Recheck.
@@ -152,6 +153,47 @@ export class DeadlineStore {
     this.rows("CREATE INDEX IF NOT EXISTS entries_by_group ON entries (grp)");
     // Small settings, e.g. which version of the command menu Telegram has.
     this.rows("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)");
+    // Calendar feeds (/cal/<token>.ics), one per Telegram user who asked for
+    // one in the app, with the student ID or group the app last sent, so the
+    // feed can include their exams.
+    this.rows(`CREATE TABLE IF NOT EXISTS calendars (
+      token TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL UNIQUE,
+      sid INTEGER,
+      grp TEXT,
+      created_at INTEGER NOT NULL,
+      read_at INTEGER
+    )`);
+  }
+
+  // The user's calendar token: the one they have, or a new one (with `reset`,
+  // always a new one, so the old link stops working).
+  calendarLink(userId, sid = null, group = null, reset = false, now = Date.now()) {
+    if (reset) this.rows("DELETE FROM calendars WHERE user_id = ?", userId);
+    const [row] = this.rows("SELECT token FROM calendars WHERE user_id = ?", userId);
+    if (row) {
+      this.rows("UPDATE calendars SET sid = ?, grp = ? WHERE user_id = ?", sid, group, userId);
+      return row.token;
+    }
+    const token = newToken();
+    this.rows("INSERT INTO calendars (token, user_id, sid, grp, created_at) VALUES (?, ?, ?, ?, ?)", token, userId, sid, group, now);
+    return token;
+  }
+
+  // Keeps the feed's student ID and group the same as the app's.
+  calendarUpdate(userId, sid = null, group = null) {
+    this.rows("UPDATE calendars SET sid = ?, grp = ? WHERE user_id = ? AND (sid IS NOT ? OR grp IS NOT ?)",
+      sid, group, userId, sid, group);
+  }
+
+  calendarOff(userId) {
+    this.rows("DELETE FROM calendars WHERE user_id = ?", userId);
+  }
+
+  calendarByToken(token, now = Date.now()) {
+    const [row] = this.rows("SELECT user_id, sid, grp FROM calendars WHERE token = ?", String(token));
+    if (row) this.rows("UPDATE calendars SET read_at = ? WHERE token = ?", now, String(token));
+    return row ?? null;
   }
 
   // Every group the bot has stored something for (deadlines, topics, sheets).
