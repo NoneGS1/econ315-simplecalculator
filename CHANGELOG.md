@@ -3,6 +3,13 @@
 All notable changes to the Economics & Data Science, Class of 2028 helper bot.
 Newest first. Each entry links to its pull request.
 
+## 2026-12-18
+
+### Added
+- **Quizzes and projects from Hero** ([#24](https://github.com/NoneGS1/econ315-simplecalculator/pull/24)): the Grades tab now takes more than the midterm from Hero. Programming 2's labs fill its quizzes and Circular Economy's marked lessons fill its group projects, in date order. Every course's midterm comes from Hero too.
+  - Empty boxes fill in on their own, and each course page says which boxes are from Hero.
+  - Where you typed something different, **Hero has different marks** shows what differs, and one tap uses Hero's. Nothing you typed changes without that tap.
+
 ## 2026-12-17
 
 ### Added

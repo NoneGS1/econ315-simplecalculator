@@ -294,6 +294,32 @@ export function readGradebook(book, { ours = true } = {}) {
     .sort((a, b) => order(a) - order(b) || a.name.localeCompare(b.name));
 }
 
+// The Grades tab's scores that Hero has for one of our courses (`s`, from
+// readGradebook): the midterm (Hero's midterm column, else a marked lesson
+// named like one), and for a course whose marked lessons are one of its parts
+// (course.heroLessons: Programming 2's quizzes, Circular Economy's group
+// projects), those lessons' marks, oldest first, leaving out exams. Hero
+// keeps no mark as 0, so a lesson marked 0 can't be told from one not marked.
+// [{ key, i, v }], with i only for a part of several items.
+const EXAM_LESSON = /mid[\s-]?term|final|exam|экзамен|рубеж|imtihon/i;
+const MIDTERM_LESSON = /mid[\s-]?term|рубеж/i;
+const score100 = (v) => typeof v === "number" && v >= 0 && v <= 100;
+export function heroScores(course, s) {
+  if (!course || !s?.grades) return [];
+  const out = [];
+  const lessons = [...(s.lessons ?? [])].filter((l) => l.mark !== null).sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
+  const named = (l) => `${l.control ?? ""} ${l.name ?? ""}`;
+  const midterm = s.grades.periods.map((p) => p.midterm).find((v) => v !== null)
+    ?? lessons.find((l) => MIDTERM_LESSON.test(named(l)))?.mark ?? null;
+  if (course.parts.some((p) => p.key === "midterm") && score100(midterm)) out.push({ key: "midterm", v: midterm });
+  const part = course.parts.find((p) => p.key === course.heroLessons && p.count);
+  if (part) {
+    lessons.filter((l) => !EXAM_LESSON.test(named(l)) && score100(l.mark)).slice(0, part.count)
+      .forEach((l, i) => out.push({ key: part.key, i, v: l.mark }));
+  }
+  return out;
+}
+
 // Which of the optional columns the semester uses (Hero's semester settings),
 // or null if that's unknown.
 export function columnsOf(settings) {
