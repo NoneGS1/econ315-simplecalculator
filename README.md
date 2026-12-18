@@ -1,16 +1,19 @@
 # econ315-simplecalculator
 
-A Telegram helper bot for the Economics & Data Science, Class of 2028 group chat. It started as a calculator for the ECON315 (Game Theory) 30% component and now also has a class app with grades, deadlines, each student's exam rooms and course materials, and, in testing, grades and attendance from Hero. It runs on Cloudflare Workers.
+A Telegram helper bot for the Economics & Data Science, Class of 2028 group chat. It started as a calculator for the ECON315 (Game Theory) 30% component and now also has a class app with grades, deadlines, each student's exam rooms and course materials, and grades, attendance and attendance scanning from Hero. It runs on Cloudflare Workers.
 
 ## Class app
 
 `/app` (formerly `/calc`, which still works) opens a mini app (`public/app/`) covering all five Fall 2026 courses. It has four tabs at the bottom:
 
-- **Grades**: the predicted grade in every course, the final exam score needed for the next grade, and a credit-weighted GPA. Deadlines and your exams in the next 3 days are shown too. Tap a course to open its page, which has:
+- **Grades**: the predicted grade in every course, the final exam score needed for the next grade, and a credit-weighted GPA. Deadlines and your exams in the next 3 days are shown too, and a **Next exam** card counts down the days to your next final or midterm (from your rows in the linked sheets, or class deadlines that name an exam). Tap a course to open its page, which has:
+  - a countdown to that course's next exam, when there is one;
   - score inputs and an expected final (a box and a slider);
   - the predicted grade on the university scale;
   - the final needed for every letter grade (tap one to try it);
   - the course's upcoming deadlines, your exam room and time for it, and its materials.
+
+  The **Finals planner**, also on the Grades tab, asks for the GPA you want and finds the final exam scores that get it: the grade to aim for in each course and the lowest final that gives it, keeping the hardest final as low as it can. One tap uses those scores as your expected finals. If the GPA is out of reach, it says the highest GPA you can still get.
 - **Deadlines**: at the top, **Just for you**: your own rows from the sheets linked in your class groups (see [Exam rooms](#exam-rooms)), such as each exam's time and room. Below that, upcoming deadlines from the class groups, grouped into Today, Tomorrow, Next 7 days and Later. Each one is labelled with its course or topic. Tap one to open its topic in the group. The tab icon shows how many deadlines and exams are within 3 days.
 - **Materials**: each course's Drive folder, syllabus post and the professors' links, in a card per course. Tap a course to open or close it; the app remembers which ones you left open.
 - **Hero**: grades, attendance and GPA from Hero, the university's learning platform, for those who connect it (see [Hero tab](#hero-tab)).

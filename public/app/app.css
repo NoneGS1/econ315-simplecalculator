@@ -509,3 +509,27 @@ textarea.layout { display: block; width: 100%; height: 160px; margin-top: 10px; 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* finals planner */
+.tile.plan { --tile: #ff7a45; font-size: 17px; }
+.plan-chips { display: flex; gap: 8px; overflow-x: auto; padding: 2px 16px 12px; margin: 0 -16px; scrollbar-width: none; }
+.plan-chips::-webkit-scrollbar { display: none; }
+.plan-chip { flex: none; height: 36px; padding: 0 14px; border: 0; border-radius: 18px; background: var(--card); color: var(--text);
+  font: 600 15px/36px inherit; font-variant-numeric: tabular-nums; cursor: pointer; }
+.plan-chip.on { background: var(--link); color: #fff; }
+.plan-sum b { display: block; font-size: 22px; font-weight: 700; letter-spacing: -.01em; }
+.plan-sum p { margin: 4px 0 0; color: var(--hint); font-size: 14px; }
+.plan-sum.off b { color: var(--g-f); }
+.row .val.ok { color: var(--g-a); font-weight: 600; }
+.row .val.muted { color: var(--hint); }
+.btn.wide { display: flex; width: 100%; height: 46px; margin: 4px 0 8px; font-size: 16px; }
+
+/* exam countdown */
+.exam-count { display: flex; align-items: center; gap: 14px; }
+.exam-days { flex: none; min-width: 64px; height: 56px; padding: 0 8px; border-radius: 14px; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; background: rgb(128 128 128 / .15); background: color-mix(in srgb, var(--link) 14%, transparent); color: var(--link); }
+.exam-count.soon .exam-days { background: rgb(229 72 77 / .14); color: var(--g-f); }
+.exam-days b { font-size: 22px; font-weight: 700; line-height: 1.05; }
+.exam-days small { font-size: 12px; font-weight: 600; }
+.exam-count .t { font-weight: 600; }
+.exam-count .s { color: var(--hint); font-size: 14px; margin-top: 2px; }
