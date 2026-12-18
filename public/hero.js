@@ -15,6 +15,7 @@
 //   GET  /subject/my-list                         → every semester's subjects, with credits
 //   GET  /gradebook/subject?subject_id=…&load_id=… → one course's page: final control, credits
 //   GET  /users/current                           → the profile, for the student ID only
+//   GET  <the link in a class's attendance QR code> → marks the student present
 //
 // Hero's final grade is 60% of the admission rating and 40% of the exam, which
 // gives the exam score needed for each grade (examNeeded). A final grade Hero
@@ -46,8 +47,8 @@ function heroMessage(data) {
 
 const WRONG_LOGIN = /неверн\S* (логин|email|пароль)|(incorrect|invalid|wrong) (login|email|username|password)|login or password/i;
 
-async function call(path, { token = null, body = null, fetchFn = fetch } = {}) {
-  const url = `${HERO_API}${path}${path.includes("?") ? "&" : "?"}lang=en`;
+async function call(path, { token = null, body = null, fetchFn = fetch, url: exact = null } = {}) {
+  const url = exact ?? `${HERO_API}${path}${path.includes("?") ? "&" : "?"}lang=en`;
   let res;
   try {
     res = await fetchFn(url, {
@@ -505,7 +506,8 @@ export function readSubjectInfo(raw) {
 // History of Uzbekistan is pass/fail at the university, whatever Hero says.
 const PASS_FAIL_CONTROL = /pass|fail|credit|зач[её]т|sinov/i;
 const GRADED_CONTROL = /exam|экзам|imtihon|differ|дифф|graded/i;
-const PASS_FAIL_NAME = /history of uzbekistan|o['ʻ’‘`]?zbekiston tarixi|история узбекистана/i;
+// Pass/fail whatever Hero's course page says (it doesn't always say so).
+const PASS_FAIL_NAME = /history of uzbekistan|o['ʻ’‘`]?zbekiston tarixi|история узбекистана|first principles of new ?uu/i;
 export const isPassFail = (name, controls = []) => PASS_FAIL_NAME.test(name ?? "")
   || (list(controls).some((c) => PASS_FAIL_CONTROL.test(c)) && !list(controls).some((c) => GRADED_CONTROL.test(c)));
 
@@ -552,6 +554,53 @@ export function readProfile(raw) {
 export async function heroProfile(token, { fetchFn = fetch } = {}) {
   const raw = await call("/users/current?expand=courseCategories,preferredCategories", { token, fetchFn });
   return { profile: readProfile(raw), raw };
+}
+
+// ---- attendance QR codes --------------------------------------------------------
+
+// The QR code shown in class is a link to Hero's API. Hero's own scanner opens
+// it with the student's login, and nothing else: Hero then marks them present
+// (or late). Only such links are opened, so the login can't go anywhere else.
+export function isAttendanceQr(text) {
+  try {
+    const u = new URL(String(text ?? "").trim());
+    return u.protocol === "https:" && u.origin === new URL(HERO_API).origin && u.pathname.startsWith("/v1/q-r/code");
+  } catch {
+    return false;
+  }
+}
+
+// What Hero says after a scan, the way its own result page shows it.
+export const SCAN_STATUS = {
+  0: { kind: "wait", title: "Not started yet", text: "The class hasn't started yet. Wait for it to start and scan again." },
+  1: { kind: "ok", title: "You're present", text: "Hero marked you present." },
+  2: { kind: "late", title: "You're late", text: "Hero marked you late." },
+  3: { kind: "bad", title: "Code not valid", text: "Hero didn't accept this code. It may have expired: scan the one on the screen now." },
+  4: { kind: "excused", title: "Excused absence", text: "Hero has you as absent with a valid reason." },
+};
+const LESSON_TYPES = ["Lecture", "Practice", "Laboratory", "Exam", "Midterm control", "FX", "Retake"];
+
+// Hero's answer to a scan: { status (see SCAN_STATUS), subject, type, begin, end, time }.
+// Like Hero's page, anything without lesson data is an invalid code.
+export function readAttendance(raw) {
+  const d = obj(raw?.data);
+  const ok = String(raw?.result ?? raw?.status ?? "") === "success" && !!d && clean(String(d.subject ?? "")) !== "";
+  if (!ok) return { status: 3, subject: null, type: null, begin: null, end: null, time: null };
+  const status = num(d.status);
+  return {
+    status: status !== null && SCAN_STATUS[status] ? status : 3,
+    subject: clean(String(d.subject)),
+    type: LESSON_TYPES[num(d.event_type) ?? -1] ?? null,
+    begin: secs(d.begin_time),
+    end: secs(d.end_time),
+    time: clean(String(d.time ?? "")) || null,
+  };
+}
+
+export async function heroAttend(token, link, { fetchFn = fetch } = {}) {
+  if (!isAttendanceQr(link)) throw new HeroError("That isn't a Hero attendance code.", "qr");
+  const raw = await call("", { token, fetchFn, url: String(link).trim() });
+  return { scan: readAttendance(raw), raw };
 }
 
 // ---- data layout ---------------------------------------------------------------
