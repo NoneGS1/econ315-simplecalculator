@@ -1427,9 +1427,10 @@ function markRow(l, c = null, slot = null) {
   const labels = (c && markLabels[c.id]) ?? {};
   const part = key ? lessonPart(c, l, labels) : null;
   const p = part ? partOf(c, part) : null;
-  const what = !p ? "Not counted in the Grades tab"
-    : p.count && !slot ? `Not counted: ${c.short} has ${p.count} ${plural(p.label).toLowerCase()}`
-      : `Counts as ${p.label}${p.count ? ` ${slot}` : ""}`;
+  // The part's name, as in the Grades tab: "Quiz 1", "Participation & activities".
+  const what = !p ? "Not counted"
+    : p.count && !slot ? `Not counted: only ${p.count} ${plural(p.label).toLowerCase()}`
+      : `${p.label}${p.count ? ` ${slot}` : ""}`;
   const counts = !key ? "" : `<div class="s counts">${esc(what)}${isLabelled(l, labels) ? " · set by an admin" : ""}</div>`;
   const body = `${dayCol(l.at)}
       <div class="body"><div class="t">${esc(l.control ?? l.name ?? "Class")}${fresh ? '<span class="new-tag">New</span>' : ""}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ""}${counts}</div>
