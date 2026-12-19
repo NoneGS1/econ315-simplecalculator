@@ -7,6 +7,13 @@ import { appLink } from "./webapp.js";
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const tzName = (tz) => tz.split("/").pop().replace(/_/g, " ");
 
+// An error or usage hint as HTML. Example commands and date formats go in
+// <code>: tapping one copies it (a tappable /command would send it bare), and
+// Telegram doesn't turn "DD.MM" into a link.
+const hint = (text) => esc(text)
+  .replace(/^(\/(?:deadline|announce) .+)$/gm, "<code>$1</code>")
+  .replace(/\b(DD\.MM\.YYYY|DD\.MM|YYYY-MM-DD)\b/g, "<code>$1</code>");
+
 export async function isAdmin(api, msg) {
   if (msg.sender_chat && msg.sender_chat.id === msg.chat.id) return true; // anonymous admin
   try {
@@ -92,7 +99,7 @@ export async function deadlineCommand(cmd, args, msg, { api, store, tz, now = Da
         markup: deadlinesButton(username, "🗓 Open in the app"),
       };
     } catch (e) {
-      if (e instanceof InputError) return { private: `⚠️ ${esc(e.message)}` };
+      if (e instanceof InputError) return { private: `⚠️ ${hint(e.message)}` };
       throw e;
     }
   }
@@ -115,7 +122,7 @@ export async function deadlineCommand(cmd, args, msg, { api, store, tz, now = Da
         markup: deadlinesButton(username, "🗓 All deadlines"),
       };
     } catch (e) {
-      if (e instanceof InputError) return { private: `⚠️ ${esc(e.message)}` };
+      if (e instanceof InputError) return { private: `⚠️ ${hint(e.message)}` };
       throw e;
     }
   }
