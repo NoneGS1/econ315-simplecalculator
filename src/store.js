@@ -153,6 +153,15 @@ export class DeadlineStore {
     this.rows("CREATE INDEX IF NOT EXISTS entries_by_group ON entries (grp)");
     // Small settings, e.g. which version of the command menu Telegram has.
     this.rows("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)");
+    // What marked lessons in Hero count as (see markParts).
+    this.rows(`CREATE TABLE IF NOT EXISTS mark_parts (
+      course TEXT NOT NULL,
+      lesson TEXT NOT NULL,
+      part TEXT NOT NULL,
+      set_by INTEGER,
+      set_at INTEGER,
+      PRIMARY KEY (course, lesson)
+    )`);
     // Calendar feeds (/cal/<token>.ics), one per Telegram user who asked for
     // one in the app, with the student ID or group the app last sent, so the
     // feed can include their exams.
@@ -164,6 +173,23 @@ export class DeadlineStore {
       created_at INTEGER NOT NULL,
       read_at INTEGER
     )`);
+  }
+
+  // What a course's marked lessons in Hero count as, set by group admins in
+  // the app: { course, lesson, part }. `lesson` is the lesson's name in
+  // lower case ("lecture № 27"); `part` a part key of the course, or "none".
+  markParts() {
+    return this.rows("SELECT course, lesson, part FROM mark_parts ORDER BY course, lesson");
+  }
+
+  // `part` null puts the lesson back to the course's usual part.
+  setMarkPart(course, lesson, part, userId = null, now = Date.now()) {
+    if (part === null) this.rows("DELETE FROM mark_parts WHERE course = ? AND lesson = ?", course, lesson);
+    else {
+      this.rows("INSERT OR REPLACE INTO mark_parts (course, lesson, part, set_by, set_at) VALUES (?, ?, ?, ?, ?)",
+        course, lesson, part, userId, now);
+    }
+    return this.markParts();
   }
 
   // The user's calendar token: the one they have, or a new one (with `reset`,

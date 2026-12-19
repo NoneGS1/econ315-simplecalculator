@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 
 import {
   HERO_API, HeroError, admissionOf, columnsOf, creditLookup, currentSemester, dataLayout, examNeeded, finalFrom, gpaMark,
-  gpaOf, gradePoints, heroCredits, heroAttend, heroGradebook, heroLogin, heroProfile, heroScores, heroSemesters, heroSubjectInfo, holdEarlyFinal, isAttendanceQr, isPassFail, readAttendance, nameKey,
+  gpaOf, gradePoints, heroCredits, isLabelled, lessonKey, lessonPart, heroAttend, heroGradebook, heroLogin, heroProfile, heroScores, heroSemesters, heroSubjectInfo, holdEarlyFinal, isAttendanceQr, isPassFail, readAttendance, nameKey,
   passNeeded, passedOf, readCredits, readGradebook, readProfile, readSubjectInfo, semesterList, semesterOpen, termOf,
 } from "../public/hero.js";
 import { COURSES, GRADES } from "../public/courses.js";
@@ -616,6 +616,39 @@ test("heroScores: the midterm, and the marked lessons as a course's quizzes or p
   for (const id of ["gt", "em"]) assert.deepEqual(heroScores(course(id), { grades: grades(64), lessons }), [{ key: "midterm", v: 64 }], id);
   assert.deepEqual(heroScores(course("em"), { grades: grades(null), lessons: [lesson("10-01", 88)] }), []);
   assert.deepEqual(heroScores(course("gt"), null), []);
+});
+
+test("admins' labels: what a marked lesson counts as, for everyone", () => {
+  const course = (id) => COURSES.find((c) => c.id === id);
+  const lesson = (day, mark, name, control = null) => ({ at: Date.parse(`2026-${day}T09:00:00Z`) / 1000, name, control, status: 1, mark, selfStudy: null, homework: null });
+  const grades = (midterm) => ({ periods: [{ average: 80, selfStudy: null, midterm, rating: 80 }] });
+  assert.equal(lessonKey({ name: "  Lecture   № 27 " }), "lecture № 27");
+  assert.equal(lessonKey({ name: null, control: "Mid Term Exam" }), "mid term exam");
+  assert.equal(lessonKey({}), null);
+  const labs = [lesson("09-25", 95, "Lab 1"), lesson("10-09", 60, "Lab 2"), lesson("10-23", 88, "Lecture № 9"), lesson("11-20", 70, "Lab 3")];
+  // Without labels: every marked lesson is a quiz.
+  assert.deepEqual(heroScores(course("cp2"), { grades: grades(null), lessons: labs }).map((x) => x.v), [95, 60, 88, 70]);
+  // "Lecture № 9" isn't a quiz: the quizzes move up; and it's the midterm when Hero's column is empty.
+  const labels = { "lecture № 9": "midterm" };
+  assert.equal(lessonPart(course("cp2"), labs[2], labels), "midterm");
+  assert.ok(isLabelled(labs[2], labels) && !isLabelled(labs[0], labels));
+  assert.deepEqual(heroScores(course("cp2"), { grades: grades(null), lessons: labs }, labels), [
+    { key: "midterm", v: 88 }, { key: "quiz", i: 0, v: 95 }, { key: "quiz", i: 1, v: 60 }, { key: "quiz", i: 2, v: 70 },
+  ]);
+  // Hero's midterm column still comes first.
+  assert.deepEqual(heroScores(course("cp2"), { grades: grades(81), lessons: labs }, labels)[0], { key: "midterm", v: 81 });
+  // "none": not counted at all.
+  assert.deepEqual(heroScores(course("cp2"), { grades: grades(null), lessons: labs }, { "lab 2": "none" }).map((x) => x.v), [95, 88, 70]);
+  // A course with no usual part for its lessons: only what admins labelled counts.
+  const mgt = [lesson("12-15", 80, "Lecture № 27"), lesson("12-08", 90, "Lecture № 25")];
+  assert.deepEqual(heroScores(course("em"), { grades: grades(null), lessons: mgt }), []);
+  assert.deepEqual(heroScores(course("mgt"), { grades: grades(null), lessons: mgt }, { "lecture № 25": "report" }), [
+    { key: "report", v: 90 }, { key: "participation", v: 80 },
+  ]);
+  // A label naming a part the course doesn't have is ignored; exams aren't counted unless labelled.
+  assert.equal(lessonPart(course("mgt"), mgt[0], { "lecture № 27": "quiz" }), "participation");
+  assert.equal(lessonPart(course("ce"), lesson("12-20", 66, "Final exam")), null);
+  assert.equal(lessonPart(course("ce"), lesson("12-20", 66, "Final exam"), { "final exam": "project" }), "project");
 });
 
 test("isAttendanceQr: only Hero's own attendance links", () => {

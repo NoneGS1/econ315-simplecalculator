@@ -9,7 +9,7 @@ import { PASS, fmt } from "/calc.js";
 import { COURSES, GRADES, TERM, courseFor, courseTotal, finalNeeded, gpa, letterFor, planFinals } from "/courses.js";
 import {
   ATTENDANCE, HeroError, admissionOf, creditLookup, currentSemester, dataLayout, examNeeded, gpaMark, gpaOf, heroCredits,
-  heroAttend, heroGradebook, heroLogin, heroProfile, heroScores, heroSemesters, heroSubjectInfo, holdEarlyFinal, isAttendanceQr, isPassFail, SCAN_STATUS, passNeeded, passedOf, semesterOpen,
+  heroAttend, heroGradebook, isLabelled, lessonKey, lessonPart, heroLogin, heroProfile, heroScores, heroSemesters, heroSubjectInfo, holdEarlyFinal, isAttendanceQr, isPassFail, SCAN_STATUS, passNeeded, passedOf, semesterOpen,
   termOf,
 } from "/hero.js";
 import { OFF_KEY, joinState, metaKey, partKeys, readMeta, splitState } from "/sync.js";
@@ -306,8 +306,34 @@ function request(path, method = "GET") {
 let dataPromise;
 function loadData() {
   if (!tg?.initData) return Promise.resolve({ error: "Open the app from Telegram to see your class deadlines." });
-  dataPromise ??= request("/api/deadlines");
+  dataPromise ??= request("/api/deadlines").then(takeShared);
   return dataPromise;
+}
+
+// What group admins said Hero's marked lessons count as ({ course: { lesson
+// key: part } }, see lessonPart in hero.js), kept on the phone for the next
+// start, and whether this user is an admin who can set it.
+const MARK_PARTS_KEY = "mark-parts-v1";
+let markLabels = {};
+let isAdmin = false;
+function adoptMarkParts(list) {
+  const next = {};
+  for (const x of Array.isArray(list) ? list : []) {
+    if (x && typeof x.course === "string" && typeof x.lesson === "string" && typeof x.part === "string") (next[x.course] ??= {})[x.lesson] = x.part;
+  }
+  if (JSON.stringify(next) === JSON.stringify(markLabels)) return false;
+  markLabels = next;
+  writeJson(MARK_PARTS_KEY, next);
+  return true;
+}
+function takeShared(r) {
+  if (r.error) return r;
+  isAdmin = !!r.admin;
+  if (adoptMarkParts(r.markParts)) {
+    if (!typingScores()) fillFromHero();
+    queueMicrotask(() => render({ animate: false }));
+  }
+  return r;
 }
 
 // Runs `fn` with the data, unless the page changed in the meantime.
@@ -330,7 +356,7 @@ function refreshData({ recheck = false } = {}) {
   request(recheck ? "/api/recheck" : "/api/deadlines", recheck ? "POST" : "GET").then((r) => {
     busy = null;
     if (recheck) lastRecheck = r.error ? { error: r.error } : { ...r.recheck, at: Date.now() };
-    if (!(recheck && r.error)) dataPromise = Promise.resolve(r);
+    if (!(recheck && r.error)) dataPromise = Promise.resolve(takeShared(r));
     if (recheck) (r.error || r.recheck?.failed ? haptic.warn : haptic.done)();
     loadData().then((d) => {
       soonCount = dueSoon(d).length;
@@ -414,6 +440,10 @@ const writeJson = (key, value) => {
     else localStorage.setItem(key, JSON.stringify(value));
   } catch {}
 };
+{
+  const saved = readJson(MARK_PARTS_KEY);
+  if (saved && typeof saved === "object") markLabels = saved;
+}
 for (const old of ["hero-attendance-v1", "hero-cache-v2", "hero-cache-v3", "hero-cache-v4", "hero-tab-v1"]) writeJson(old, null); // left by earlier versions
 
 const isMap = (v) => !!v && typeof v === "object" && !Array.isArray(v);
@@ -443,6 +473,10 @@ const hero = {
   layout: null, // the layout text, when the clipboard isn't available
   copied: false,
   scan: null, // the last QR scan: { busy } or { result, at } or { error }
+  marksFor: null, // the Hero course page's { s, c } (c: one of our courses this term)
+  labeling: null, // "<course>|<lesson key>": the mark an admin is labelling
+  labelBusy: false,
+  labelError: null,
   seen: isMap(readJson(HERO_SEEN_KEY)) ? readJson(HERO_SEEN_KEY) : {}, // see newMarks
   freshFor: null, // the course page showing what's new (see renderHeroSubject)
   fresh: new Set(),
@@ -505,7 +539,7 @@ function heroScoresOf(c) {
   for (const sem of hero.cache.semesters) {
     if (!isOurTerm(sem)) continue;
     const s = hero.cache.books[sem.id]?.subjects?.find((x) => x.course === c.id);
-    if (s) return heroScores(c, s);
+    if (s) return heroScores(c, s, markLabels[c.id] ?? {});
   }
   return [];
 }
@@ -522,6 +556,8 @@ const heroDiffs = (only = COURSES) => only.flatMap((c) => heroScoresOf(c)
   .filter((e) => { const x = storedOf(c, e); return x !== null && x !== e.v; }).map((e) => ({ c, ...e })));
 // Empty boxes in the Grades tab take Hero's scores on their own. True when
 // something was filled in.
+// The student is on a course page of the Grades tab, maybe typing scores.
+const typingScores = () => nav.tab === "grades" && !!nav.course && nav.course !== "plan";
 function fillFromHero() {
   let filled = false;
   for (const c of COURSES) {
@@ -1373,8 +1409,10 @@ function attendanceCard(s) {
       </div>${rowsWithMore(days.map(missedRow), 4)}</section>`;
 }
 
-// A lesson with a mark (or only a self-study or homework mark).
-function markRow(l) {
+// A lesson with a mark (or only a self-study or homework mark). For one of
+// our courses (`c`) this term, it says what the mark counts as in the Grades
+// tab, and group admins can tap it to change that for everyone.
+function markRow(l, c = null, slot = null) {
   const fresh = hero.fresh.has(`l|${l.at}|${l.mark}`) || hero.fresh.has(`s|${l.at}|${l.selfStudy}`) || hero.fresh.has(`h|${l.at}|${l.homework}`);
   const [mark, kind] = l.mark !== null ? [l.mark, null] : l.selfStudy !== null ? [l.selfStudy, "Self-study"] : [l.homework, "Homework"];
   const sub = [
@@ -1385,15 +1423,92 @@ function markRow(l) {
     kind !== "Homework" && l.homework !== null ? `Homework ${fmt(l.homework)}` : null,
     MISSED[l.status]?.[0] ?? null,
   ].filter(Boolean).join(" · ");
-  return `<div class="row static">${dayCol(l.at)}
-      <div class="body"><div class="t">${esc(l.control ?? l.name ?? "Class")}${fresh ? '<span class="new-tag">New</span>' : ""}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ""}</div>
-      ${markPill(mark)}</div>`;
+  const key = c && l.mark !== null ? lessonKey(l) : null;
+  const labels = (c && markLabels[c.id]) ?? {};
+  const part = key ? lessonPart(c, l, labels) : null;
+  const p = part ? partOf(c, part) : null;
+  const what = !p ? "Not counted in the Grades tab"
+    : p.count && !slot ? `Not counted: ${c.short} has ${p.count} ${plural(p.label).toLowerCase()}`
+      : `Counts as ${p.label}${p.count ? ` ${slot}` : ""}`;
+  const counts = !key ? "" : `<div class="s counts">${esc(what)}${isLabelled(l, labels) ? " · set by an admin" : ""}</div>`;
+  const body = `${dayCol(l.at)}
+      <div class="body"><div class="t">${esc(l.control ?? l.name ?? "Class")}${fresh ? '<span class="new-tag">New</span>' : ""}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ""}${counts}</div>
+      ${markPill(mark)}`;
+  if (!key || !isAdmin) return `<div class="row static">${body}</div>`;
+  const open = hero.labeling === `${c.id}|${key}`;
+  return `<button class="row${open ? " picking" : ""}" data-action="hero-label" data-lesson="${esc(key)}">${body}</button>${open ? labelPicker(l, c, part, isLabelled(l, labels)) : ""}`;
 }
 
-function marksCard(s) {
+// The admin's choice of what a marked lesson counts as.
+function labelPicker(l, c, part, labelled) {
+  const name = l.name ?? l.control ?? "this lesson";
+  const chip = (value, text, on) => `<button class="plan-chip${on ? " on" : ""}" data-action="hero-label-set" data-part="${esc(value)}"${hero.labelBusy ? " disabled" : ""}>${esc(text)}</button>`;
+  return `<div class="label-pick">
+      <p>What is “${esc(name)}” in ${esc(c.short)}? Everyone's app will count its marks this way.</p>
+      <div class="label-chips">
+        ${c.parts.map((p) => chip(p.key, p.label, labelled && part === p.key)).join("")}
+        ${chip("none", "Not counted", labelled && part === null)}
+        ${labelled ? chip("auto", "Automatic", false) : ""}
+      </div>
+      ${hero.labelError ? `<p class="note bad-note">${esc(hero.labelError)}</p>` : ""}
+      <button class="link-btn" data-action="hero-label-cancel">Cancel</button>
+    </div>`;
+}
+
+function paintMarks() {
+  const box = $("#marks");
+  if (!box || !hero.marksFor) return;
+  const open = box.querySelector("details")?.open;
+  box.innerHTML = marksCard(hero.marksFor.s, hero.marksFor.c);
+  const more = box.querySelector("details");
+  if (more && (open || more.querySelector(".picking"))) more.open = true;
+}
+
+async function setLabel(part) {
+  const { c } = hero.marksFor ?? {};
+  const lesson = hero.labeling?.split("|").slice(1).join("|");
+  if (!c || !lesson || hero.labelBusy) return;
+  hero.labelBusy = true;
+  hero.labelError = null;
+  paintMarks();
+  const r = await fetch("/api/mark-part", {
+    method: "POST",
+    headers: { "X-Telegram-Init-Data": tg.initData, "Content-Type": "application/json" },
+    body: JSON.stringify({ course: c.id, lesson, part: part === "auto" ? null : part }),
+  }).then(async (res) => (res.ok ? res.json() : { error: (await res.json().catch(() => ({}))).error || "Couldn't save that." }))
+    .catch(() => ({ error: "Couldn't save that. Check your connection." }));
+  hero.labelBusy = false;
+  if (r.error) {
+    hero.labelError = r.error;
+    haptic.warn();
+    return void paintMarks();
+  }
+  hero.labeling = null;
+  adoptMarkParts(r.markParts);
+  dataPromise = loadData().then((d) => ({ ...d, markParts: r.markParts }));
+  fillFromHero();
+  haptic.done();
+  paintMarks();
+}
+
+function marksCard(s, c = null) {
   const marked = s.lessons.filter((l) => l.mark !== null || l.selfStudy !== null || l.homework !== null);
+  // Which quiz or project each mark is: the Nth of its part, oldest first (see heroScores).
+  const slots = new Map();
+  if (c) {
+    const seen = {};
+    for (const l of [...marked].filter((x) => x.mark !== null).sort((a, b) => (a.at ?? 0) - (b.at ?? 0))) {
+      const part = lessonPart(c, l, markLabels[c.id] ?? {});
+      const count = part && partOf(c, part).count;
+      if (!count) continue;
+      seen[part] = (seen[part] ?? 0) + 1;
+      slots.set(l, seen[part] <= count ? seen[part] : null);
+    }
+  }
+  const hint = c && isAdmin && marked.some((l) => l.mark !== null)
+    ? '<p class="note">You\'re a group admin: tap a mark to say what it counts as. It changes for everyone in the class.</p>' : "";
   return `<h2 class="section-head">Marks${marked.length ? `<span class="aside">${pluralize(marked.length, "mark")}</span>` : ""}</h2>
-    <section class="card list hlist">${marked.length ? rowsWithMore(marked.map(markRow), 5) : '<p class="hero-none">No marks in Hero yet.</p>'}</section>`;
+    <section class="card list hlist">${marked.length ? rowsWithMore(marked.map((l) => markRow(l, c, slots.get(l) ?? null)), 5) : '<p class="hero-none">No marks in Hero yet.</p>'}</section>${hint}`;
 }
 
 // A course from Hero: its grade (for our courses before their final grade,
@@ -1415,6 +1530,9 @@ function renderHeroSubject({ sem, book, s }) {
   }
   const news = hero.freshList?.length ? `<section class="card new-card"><span class="new-tag">New</span>${esc(hero.freshList.join(", "))}</section>` : "";
   const c = s.course ? courseById(s.course) : null;
+  // Admins label this term's marks of our courses (see markRow).
+  const labelCourse = c && isOurTerm(sem) ? c : null;
+  hero.marksFor = { s, c: labelCourse };
   const g = gradesOf(s, sem);
   const ours = ourPrediction(s, g);
   const pf = passFail(s);
@@ -1447,7 +1565,7 @@ function renderHeroSubject({ sem, book, s }) {
     ${news}
     ${cards}
     ${attendanceCard(s)}
-    ${marksCard(s)}
+    <div id="marks">${marksCard(s, labelCourse)}</div>
     <p class="foot">From Hero ${ago(book.at)}</p>`;
 }
 
@@ -1489,7 +1607,7 @@ async function loadHero({ force = false } = {}) {
         hero.cache.books[sem.id] = { subjects: got.subjects, columns: got.columns, at: Date.now() };
         saveHeroCache();
         baselineSeen(sem.id);
-        if (isOurTerm(sem) && nav.tab === "hero" && !nav.course) fillFromHero(); // not under the student's typing
+        if (isOurTerm(sem) && !typingScores() && fillFromHero() && nav.tab === "grades") render({ animate: false }); // not under the student's typing
       } finally {
         hero.loading.delete(sem.id);
       }
@@ -1618,7 +1736,7 @@ async function loadHeroHistory({ credits = false } = {}) {
           hero.cache.books[sem.id] = { subjects: got.subjects, columns: got.columns, at: Date.now() };
           saveHeroCache();
           baselineSeen(sem.id);
-          if (isOurTerm(sem) && nav.tab === "hero" && !nav.course) fillFromHero(); // not under the student's typing
+          if (isOurTerm(sem) && !typingScores() && fillFromHero() && nav.tab === "grades") render({ animate: false }); // not under the student's typing
           changed = true;
         } catch (e) {
           // Logged out or offline: stop. Anything else: on to the next semester.
@@ -1716,6 +1834,18 @@ document.addEventListener("click", (e) => {
     if (hero.form) $("[data-form=hero] input[name=email]")?.focus();
   }
   if (action === "hero-scan") startScan();
+  if (action === "hero-label") {
+    haptic.select();
+    const key = `${hero.marksFor?.c?.id}|${e.target.closest("[data-lesson]").dataset.lesson}`;
+    hero.labeling = hero.labeling === key ? null : key;
+    hero.labelError = null;
+    paintMarks();
+  }
+  if (action === "hero-label-cancel") {
+    hero.labeling = null;
+    paintMarks();
+  }
+  if (action === "hero-label-set") setLabel(e.target.closest("[data-part]").dataset.part);
   if (action === "hero-scan-close") {
     hero.scan = null;
     paintHero();
