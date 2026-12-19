@@ -287,3 +287,13 @@ test("/announce: admins only, a usage hint, and not in private chats", async () 
   assert.match(dm.calls.at(-1)[1].text, /Post announcements in the group/);
   assert.equal(store.upcoming(-100, NOW).length, 0);
 });
+
+test("usage hints: examples and date formats in <code>, so they copy and aren't links", async () => {
+  const store = new DeadlineStore(sqlite());
+  const { api, calls } = fakeApi();
+  await handleUpdate(api, "Econ315Bot", { message: forumMsg("/announce", { ephemeral_message_id: 3 }) }, { store, tz: TZ, now: NOW });
+  const text = calls.at(-1)[1].text;
+  assert.match(text, /^⚠️ Usage: \/announce date \[time\] text\n/);
+  assert.match(text, /\n<code>\/announce 20\.12 14:00 Make-up class for Game Theory, room 204<\/code>\n/);
+  assert.match(text, /Date: <code>DD\.MM<\/code>, <code>DD\.MM\.YYYY<\/code> or <code>YYYY-MM-DD<\/code>\./);
+});
