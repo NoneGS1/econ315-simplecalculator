@@ -295,30 +295,64 @@ export function readGradebook(book, { ours = true } = {}) {
     .sort((a, b) => order(a) - order(b) || a.name.localeCompare(b.name));
 }
 
-// The Grades tab's scores that Hero has for one of our courses (`s`, from
-// readGradebook): the midterm (Hero's midterm column, else a marked lesson
-// named like one), and for a course whose marked lessons are one of its parts
-// (course.heroLessons: Programming 2's quizzes, Circular Economy's group
-// projects), those lessons' marks, oldest first, leaving out exams; for a
-// part that is one score (Management's participation), their average. Hero
-// keeps no mark as 0, so a lesson marked 0 can't be told from one not marked.
-// [{ key, i, v }], with i only for a part of several items.
+// The name a marked lesson is labelled by (see lessonPart): lower case,
+// spaces tidied, e.g. "lecture № 27". null for a lesson without a name.
+export function lessonKey(l) {
+  const t = String(l?.name ?? l?.control ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+  return t && t.length <= 80 ? t : null;
+}
+
+// What a marked lesson of one of our courses counts as in the Grades tab: a
+// part key of the course, or null for nothing. `labels` ({ lesson key: part
+// key or "none" }) are what group admins set in the app, for everyone; they
+// come first. Otherwise a lesson named like a midterm is the midterm, other
+// exams count for nothing, and the rest are the course's `heroLessons` part
+// (Programming 2's quizzes, Circular Economy's projects, Management's
+// participation), if it has one.
 const EXAM_LESSON = /mid[\s-]?term|final|exam|экзамен|рубеж|imtihon/i;
 const MIDTERM_LESSON = /mid[\s-]?term|рубеж/i;
+export function lessonPart(course, l, labels = {}) {
+  const has = (key) => course.parts.some((p) => p.key === key);
+  const set = labels[lessonKey(l)];
+  if (set === "none") return null;
+  if (set && has(set)) return set;
+  const named = `${l.control ?? ""} ${l.name ?? ""}`;
+  if (MIDTERM_LESSON.test(named)) return has("midterm") ? "midterm" : null;
+  if (EXAM_LESSON.test(named)) return null;
+  return course.heroLessons && has(course.heroLessons) ? course.heroLessons : null;
+}
+export const isLabelled = (l, labels = {}) => lessonKey(l) in labels;
+
+// The Grades tab's scores that Hero has for one of our courses (`s`, from
+// readGradebook): the midterm (Hero's midterm column, else a marked lesson
+// that counts as it), and each part's marked lessons (see lessonPart): for a
+// part of several items, one mark each, oldest first; for a part that is one
+// score, their average. Hero keeps no mark as 0, so a lesson marked 0 can't be
+// told from one not marked. [{ key, i, v }], with i only for a part of
+// several items.
 const score100 = (v) => typeof v === "number" && v >= 0 && v <= 100;
-export function heroScores(course, s) {
+const average = (xs) => Number((xs.reduce((a, b) => a + b, 0) / xs.length).toFixed(2));
+export function heroScores(course, s, labels = {}) {
   if (!course || !s?.grades) return [];
+  const lessons = [...(s.lessons ?? [])].filter((l) => score100(l.mark)).sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
+  const byPart = new Map();
+  for (const l of lessons) {
+    const key = lessonPart(course, l, labels);
+    if (key) byPart.set(key, [...(byPart.get(key) ?? []), l.mark]);
+  }
+  const column = s.grades.periods.map((p) => p.midterm).find((v) => v !== null) ?? null;
+  if (course.parts.some((p) => p.key === "midterm")) {
+    if (score100(column)) byPart.set("midterm", [column]);
+    else if (byPart.has("midterm")) byPart.set("midterm", byPart.get("midterm").slice(0, 1)); // the first midterm lesson
+  }
   const out = [];
-  const lessons = [...(s.lessons ?? [])].filter((l) => l.mark !== null).sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
-  const named = (l) => `${l.control ?? ""} ${l.name ?? ""}`;
-  const midterm = s.grades.periods.map((p) => p.midterm).find((v) => v !== null)
-    ?? lessons.find((l) => MIDTERM_LESSON.test(named(l)))?.mark ?? null;
-  if (course.parts.some((p) => p.key === "midterm") && score100(midterm)) out.push({ key: "midterm", v: midterm });
-  const part = course.parts.find((p) => p.key === course.heroLessons);
-  const marks = lessons.filter((l) => !EXAM_LESSON.test(named(l)) && score100(l.mark)).map((l) => l.mark);
-  if (part?.count) marks.slice(0, part.count).forEach((v, i) => out.push({ key: part.key, i, v }));
-  // One score (Management's participation): the average of the marks.
-  else if (part && marks.length) out.push({ key: part.key, v: Number((marks.reduce((a, b) => a + b, 0) / marks.length).toFixed(2)) });
+  const midtermFirst = [...course.parts].sort((a, b) => (b.key === "midterm") - (a.key === "midterm"));
+  for (const part of midtermFirst) {
+    const marks = byPart.get(part.key);
+    if (!marks?.length) continue;
+    if (part.count) marks.slice(0, part.count).forEach((v, i) => out.push({ key: part.key, i, v }));
+    else out.push({ key: part.key, v: average(marks) });
+  }
   return out;
 }
 

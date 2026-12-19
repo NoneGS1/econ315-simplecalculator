@@ -40,6 +40,7 @@ export async function validateInitData(initData, botToken, { now = Date.now(), m
 }
 
 const MEMBER = new Set(["creator", "administrator", "member"]);
+const ADMIN = new Set(["creator", "administrator"]);
 
 // Link that opens the bot's main mini app, optionally on one page
 // ("deadlines", "materials" or a course id). Works in groups too.
@@ -51,18 +52,21 @@ export function topicLink(chatId, threadId) {
   return threadId ? `https://t.me/c/${internal}/${threadId}` : `https://t.me/c/${internal}`;
 }
 
-// The chats (of those given) that the user is a member of.
-async function memberOf(api, userId, chatIds) {
+// The chats (of those given) that the user is a member of, and whether they
+// are an admin in any of them.
+export async function memberOf(api, userId, chatIds) {
   const allowed = new Set();
+  let admin = false;
   for (const chatId of new Set(chatIds)) {
     try {
       const m = await api("getChatMember", { chat_id: chatId, user_id: userId });
       if (MEMBER.has(m.status) || (m.status === "restricted" && m.is_member)) allowed.add(chatId);
+      if (ADMIN.has(m.status)) admin = true;
     } catch {
       // not a member, or the bot was removed from that group
     }
   }
-  return { allowed };
+  return { allowed, admin };
 }
 
 // Entries are marked as changed in the app for this long.
@@ -90,8 +94,11 @@ function personalEntry(e, now) {
 // given, is called with those sheets first (someone tapped Recheck).
 export async function appDataForUser(api, store, userId,
   { sid = null, group = null, now = Date.now(), recheck = null } = {}) {
-  const [all, sheets, chats] = await Promise.all([store.allUpcoming(now), store.sheetsAll(), store.knownChats()]);
-  const { allowed } = await memberOf(api, userId,
+  const [all, sheets, chats, markParts] = await Promise.all([
+    store.allUpcoming(now), store.sheetsAll(), store.knownChats(),
+    Promise.resolve().then(() => store.markParts()).catch(() => []), // tables from before this was added
+  ]);
+  const { allowed, admin } = await memberOf(api, userId,
     [...chats, ...all.map((d) => d.chat_id), ...sheets.map((s) => s.chat_id)]);
   let mine = sheets.filter((s) => allowed.has(s.chat_id));
   let rechecked = null;
@@ -114,6 +121,10 @@ export async function appDataForUser(api, store, userId,
       id: s.id, label: s.label, who: s.who, people: s.people, link: s.url,
       checkedAt: s.checked_at, changedAt: s.changed_at, error: s.error,
     })),
+    // What Hero's marked lessons count as (set by admins), and whether this
+    // user is one, to set them.
+    markParts: allowed.size ? markParts : [],
+    admin,
     ...(rechecked ? { recheck: rechecked } : {}),
   };
 }

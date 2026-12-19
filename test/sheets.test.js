@@ -379,6 +379,57 @@ test("/api/deadlines and /api/recheck with a student ID", async () => {
   }
 });
 
+test("/api/mark-part: admins say what a Hero mark counts as, for everyone", async () => {
+  const obj = new Store({ storage: { sql: sqlite() } });
+  const env = {
+    BOT_TOKEN: TOKEN, TIMEZONE: TZ,
+    STORE: { idFromName: () => "main", get: () => ({ fetch: (url, init) => obj.fetch(new Request(url, init)) }) },
+  };
+  obj.db.add({ chatId: -100, threadId: 5, title: "Quiz", due: Date.now() + 2 * D });
+  let status = "member";
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const method = String(url).split("/").pop();
+    const result = method === "getChatMember" ? { status } : method === "getMe" ? { username: "Econ315Bot" } : true;
+    return Response.json({ ok: true, result });
+  };
+  try {
+    const call = (path, { method = "GET", body, init = true } = {}) => worker.fetch(new Request(`https://x.workers.dev${path}`, {
+      method, body: body && JSON.stringify(body), headers: init ? { "X-Telegram-Init-Data": initData() } : {},
+    }), env);
+    const set = (body, init) => call("/api/mark-part", { method: "POST", body, init });
+    assert.equal((await call("/api/mark-part")).status, 405);
+    assert.equal((await set({ course: "mgt", lesson: "Lecture № 27", part: "participation" }, false)).status, 401);
+    assert.equal((await set({ course: "mgt", lesson: "Lecture № 27", part: "participation" })).status, 403); // not an admin
+    let data = await (await call("/api/deadlines")).json();
+    assert.deepEqual([data.admin, data.markParts], [false, []]);
+
+    status = "administrator";
+    for (const bad of [{ course: "xx", lesson: "a", part: "participation" }, { course: "mgt", lesson: "a", part: "quiz" }, { course: "mgt", lesson: " ", part: "report" }, { course: "mgt", lesson: "x".repeat(81), part: "report" }]) {
+      assert.equal((await set(bad)).status, 400, JSON.stringify(bad));
+    }
+    const saved = await (await set({ course: "mgt", lesson: "  Lecture   № 27", part: "participation" })).json();
+    assert.deepEqual(saved.markParts, [{ course: "mgt", lesson: "lecture № 27", part: "participation" }]);
+    await set({ course: "cp2", lesson: "Lab 2", part: "none" });
+    await set({ course: "mgt", lesson: "lecture № 27", part: "report" }); // changed
+    // Every member gets them with the deadlines.
+    status = "member";
+    data = await (await call("/api/deadlines")).json();
+    assert.equal(data.admin, false);
+    assert.deepEqual(data.markParts, [{ course: "cp2", lesson: "lab 2", part: "none" }, { course: "mgt", lesson: "lecture № 27", part: "report" }]);
+    status = "creator";
+    assert.equal((await (await call("/api/deadlines")).json()).admin, true);
+    // null: back to automatic.
+    const cleared = await (await set({ course: "cp2", lesson: "lab 2", part: null })).json();
+    assert.deepEqual(cleared.markParts, [{ course: "mgt", lesson: "lecture № 27", part: "report" }]);
+    // Someone outside the groups gets none.
+    status = "left";
+    assert.deepEqual((await (await call("/api/deadlines")).json()).markParts, []);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 test("calendar feed: link, feed, student ID, new link and off", async () => {
   const obj = new Store({ storage: { sql: sqlite() } });
   const env = {

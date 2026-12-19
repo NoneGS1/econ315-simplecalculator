@@ -10,6 +10,8 @@
 //   POST /api/recheck    The same, after reading the linked sheets again
 //                  (the app's Recheck button; at most once per 2 minutes per sheet).
 //   POST /api/calendar   The user's calendar link: {action: "link" | "reset" | "off"}.
+//   POST /api/mark-part  Group admins: what a course's marked lesson in Hero
+//                  counts as, for everyone: {course, lesson, part}.
 //   GET  /cal/<token>.ics  Their calendar feed (deadlines and exam rows), for
 //                  calendar apps. /cal/<token> hands Apple Calendar the webcal link.
 //   cron           Every 15 minutes: sends deadline reminders.
@@ -17,13 +19,14 @@
 // Secret: BOT_TOKEN (from @BotFather). Variable: TIMEZONE (wrangler.toml).
 
 import { InputError } from "../public/calc.js";
+import { COURSES } from "../public/courses.js";
 import { ADMIN_COMMANDS, COMMANDS, handleUpdate, makeApi, registerCommands, registerMenuButton, registerProfile } from "./bot.js";
 import { CAL_NAME, TOKEN_RE, calendarFeed, subscribePage } from "./calendar.js";
 import { reminderMessage } from "./deadlines.js";
 import { recheckSheets } from "./rooms.js";
 import { hashText, normGroup } from "./sheets.js";
 import { DeadlineStore } from "./store.js";
-import { appDataForUser, validateInitData } from "./webapp.js";
+import { appDataForUser, memberOf, validateInitData } from "./webapp.js";
 
 let cachedUsername;
 const botUsername = async (api) => (cachedUsername ??= (await api("getMe")).username);
@@ -42,6 +45,7 @@ const STORE_METHODS = [
   "linkSheet", "claimRecheck", "recheckSheet", "sheetFailed", "sheetsAll", "sheetsIn", "removeSheet",
   "entriesFor", "groupsIn", "getMeta", "setMeta", "knownChats",
   "calendarLink", "calendarUpdate", "calendarOff", "calendarByToken",
+  "markParts", "setMarkPart",
 ];
 
 export class Store {
@@ -105,6 +109,12 @@ async function refreshSetup(api, store, appUrl) {
   }
 }
 
+// A lesson's name as marks are labelled by: lower case, spaces tidied.
+const markLesson = (name) => {
+  const t = typeof name === "string" ? name.replace(/\s+/g, " ").trim().toLowerCase() : "";
+  return t && t.length <= 80 ? t : null;
+};
+
 // The student ID and group the app sends (saved on the student's phone).
 function studentOf(headers) {
   const sid = (headers.get("X-Student-Id") ?? "").trim();
@@ -162,6 +172,30 @@ export default {
       } catch (e) {
         console.error(`${url.pathname}: ${e.stack ?? e}`);
         return Response.json({ error: "Couldn't load deadlines." }, { status: 502 });
+      }
+    }
+
+    // A group admin says what a marked lesson in Hero counts as (e.g. Management's
+    // "Lecture № 27" is participation). Every app then reads it with the deadlines.
+    if (url.pathname === "/api/mark-part") {
+      if (request.method !== "POST") return new Response("POST only", { status: 405 });
+      const user = await validateInitData(request.headers.get("X-Telegram-Init-Data"), env.BOT_TOKEN);
+      if (!user) return Response.json({ error: "Open the app from Telegram." }, { status: 401 });
+      const store = storeClient(env);
+      if (!store) return Response.json({ error: "This isn't set up on this bot." }, { status: 503 });
+      const body = await request.json().catch(() => ({}));
+      const course = COURSES.find((c) => c.id === body.course);
+      const lesson = markLesson(body.lesson);
+      const part = body.part === null || body.part === "none" || course?.parts.some((p) => p.key === body.part) ? body.part : undefined;
+      if (!course || !lesson || part === undefined) return Response.json({ error: "Unknown course, lesson or part." }, { status: 400 });
+      try {
+        const { admin } = await memberOf(api, user.id, await store.knownChats());
+        if (!admin) return Response.json({ error: "Only group admins can set this." }, { status: 403 });
+        const markParts = await store.setMarkPart(course.id, lesson, part, user.id);
+        return Response.json({ markParts });
+      } catch (e) {
+        console.error(`/api/mark-part: ${e.stack ?? e}`);
+        return Response.json({ error: "Couldn't save that. Try again." }, { status: 502 });
       }
     }
 
