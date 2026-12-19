@@ -70,3 +70,17 @@ test("/api/deadlines refuses requests without valid init data", async () => {
   const res = await worker.fetch(new Request("https://x.workers.dev/api/deadlines"), { BOT_TOKEN: TOKEN });
   assert.equal(res.status, 401);
 });
+
+test("announcements come apart from deadlines, with allDay", async () => {
+  const db = new DatabaseSync(":memory:");
+  const store = new DeadlineStore({ exec: (q, ...p) => { const r = db.prepare(q).all(...p); return { toArray: () => r }; } });
+  store.add({ chatId: -1001, threadId: 7, title: "HW", due: NOW + 2 * 86400e3, now: NOW });
+  store.add({ chatId: -1001, threadId: 7, title: "Guest lecture", due: NOW + 86400e3, now: NOW, kind: "event" });
+  store.add({ chatId: -1001, title: "No classes", due: NOW + 3 * 86400e3, now: NOW, kind: "event", allDay: true });
+  store.add({ chatId: -1002, title: "Other group's class", due: NOW + 86400e3, now: NOW, kind: "event" });
+  const api = async (method, p) => ({ status: p.chat_id === -1001 ? "member" : "left" });
+  const data = await appDataForUser(api, store, 42, { now: NOW });
+  assert.deepEqual(data.deadlines.map((d) => d.title), ["HW"]);
+  assert.deepEqual(data.announcements.map((a) => [a.title, a.allDay, a.link]), [
+    ["Guest lecture", false, "https://t.me/c/1/7"], ["No classes", true, "https://t.me/c/1"]]);
+});

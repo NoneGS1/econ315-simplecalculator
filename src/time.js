@@ -46,11 +46,20 @@ export const DEADLINE_USAGE =
   "/deadline 2026-12-10 Midterm review session\n" +
   "Date: DD.MM, DD.MM.YYYY or YYYY-MM-DD. Time is optional (23:59 if left out).";
 
-// "05.12 18:00 Game Theory HW3" -> { due, title }
-export function parseDeadline(text, tz, now = Date.now()) {
+export const ANNOUNCE_USAGE =
+  "Usage: /announce date [time] text\n" +
+  "Examples:\n" +
+  "/announce 20.12 14:00 Make-up class for Game Theory, room 204\n" +
+  "/announce 2026-12-22 Guest lecture week: no regular classes\n" +
+  "Date: DD.MM, DD.MM.YYYY or YYYY-MM-DD. Without a time, it's for the whole day.\n" +
+  "Announcements show in the app's Deadlines tab, with no reminders.";
+
+// "05.12 18:00 Game Theory HW3" -> { due, title, timed }. Without a time it is
+// 23:59 that day, and `timed` is false. `announce` reads /announce's text.
+export function parseDeadline(text, tz, now = Date.now(), { announce = false } = {}) {
   const words = text.trim().split(/\s+/).filter(Boolean);
   const dm = DATE_RE.exec(words[0] ?? "");
-  if (!dm) throw new InputError(DEADLINE_USAGE);
+  if (!dm) throw new InputError(announce ? ANNOUNCE_USAGE : DEADLINE_USAGE);
   let y, mo, d;
   if (dm[1]) [y, mo, d] = [+dm[1], +dm[2], +dm[3]];
   else {
@@ -70,11 +79,17 @@ export function parseDeadline(text, tz, now = Date.now()) {
   // "05.12" without a year means the next 5 December.
   if (!dm[1] && !dm[6] && due <= now) due = zonedToUtc(tz, y + 1, mo, d, h, mi);
   const title = rest.join(" ").trim();
-  if (!title) throw new InputError("Add a title after the date, e.g. /deadline 05.12 Game Theory HW3");
-  if (title.length > 200) throw new InputError("Please keep the title under 200 characters.");
+  if (!title) {
+    throw new InputError(announce ? "Add the text after the date, e.g. /announce 20.12 14:00 Make-up class, room 204"
+      : "Add a title after the date, e.g. /deadline 05.12 Game Theory HW3");
+  }
+  if (title.length > 200) throw new InputError(`Please keep the ${announce ? "text" : "title"} under 200 characters.`);
   if (due <= now) throw new InputError("That time is already in the past.");
-  return { due, title };
+  return { due, title, timed: !!tm };
 }
+
+export const formatDay = (tz, ms) =>
+  formatter("en-GB", { timeZone: tz, weekday: "short", day: "numeric", month: "short" }).format(new Date(ms));
 
 export const formatDate = (tz, ms) =>
   formatter("en-GB", {

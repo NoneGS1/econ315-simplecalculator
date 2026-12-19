@@ -29,6 +29,12 @@ export function nextStage(due, now) {
   return stage;
 }
 
+// An announcement with a time stays in the app this long after it starts (a
+// make-up class that is on right now still shows).
+const EVENT_SHOWS = 2 * 3600e3;
+// Upcoming: deadlines not yet due, announcements not yet over.
+const UPCOMING = "d.due > (CASE WHEN d.kind = 'event' AND d.all_day = 0 THEN ? ELSE ? END)";
+
 // Deadlines with the name of their topic (null if unknown).
 const WITH_TOPIC =
   "SELECT d.*, t.name AS topic FROM deadlines d LEFT JOIN topics t ON t.chat_id = d.chat_id AND t.thread_id = d.thread_id";
@@ -98,6 +104,15 @@ export class DeadlineStore {
       stage INTEGER NOT NULL DEFAULT 0,
       created_by INTEGER
     )`);
+    // Announcements (make-up classes, guest lectures…) are kept here too, as
+    // kind "event": never reminded. all_day: no time was given (due is 23:59).
+    for (const column of ["kind TEXT NOT NULL DEFAULT 'deadline'", "all_day INTEGER NOT NULL DEFAULT 0"]) {
+      try {
+        this.rows(`ALTER TABLE deadlines ADD COLUMN ${column}`);
+      } catch {
+        // already there
+      }
+    }
     // Forum topic names, so deadlines can say which topic they belong to.
     this.rows(`CREATE TABLE IF NOT EXISTS topics (
       chat_id INTEGER NOT NULL,
@@ -242,11 +257,14 @@ export class DeadlineStore {
     return this.sql.exec(query, ...params).toArray();
   }
 
-  add({ chatId, threadId = null, title, due, createdBy = null, now = Date.now() }) {
+  // kind: "deadline" (reminded) or "event" (an announcement, never reminded).
+  add({ chatId, threadId = null, title, due, createdBy = null, now = Date.now(), kind = "deadline", allDay = false }) {
+    const event = kind === "event";
     // Reminders whose time has already passed are skipped, not sent at once.
     const [row] = this.rows(
-      "INSERT INTO deadlines (chat_id, thread_id, title, due, stage, created_by) VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
-      chatId, threadId, title, due, nextStage(due, now), createdBy,
+      "INSERT INTO deadlines (chat_id, thread_id, title, due, stage, created_by, kind, all_day) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+      chatId, threadId, title, due, event ? REMINDER_OFFSETS.length : nextStage(due, now), createdBy,
+      event ? "event" : "deadline", event && allDay ? 1 : 0,
     );
     return row.id;
   }
@@ -261,23 +279,23 @@ export class DeadlineStore {
   }
 
   upcoming(chatId, now = Date.now()) {
-    return this.rows(`${WITH_TOPIC} WHERE d.chat_id = ? AND d.due > ? ORDER BY d.due`, chatId, now);
+    return this.rows(`${WITH_TOPIC} WHERE d.chat_id = ? AND ${UPCOMING} ORDER BY d.due`, chatId, now - EVENT_SHOWS, now);
   }
 
   // Every group's upcoming deadlines (the mini app filters by membership).
   allUpcoming(now = Date.now(), limit = 100) {
-    return this.rows(`${WITH_TOPIC} WHERE d.due > ? ORDER BY d.due LIMIT ?`, now, limit);
+    return this.rows(`${WITH_TOPIC} WHERE ${UPCOMING} ORDER BY d.due LIMIT ?`, now - EVENT_SHOWS, now, limit);
   }
 
   remove(chatId, id) {
-    return this.rows("DELETE FROM deadlines WHERE chat_id = ? AND id = ? RETURNING id, title", chatId, id)[0] ?? null;
+    return this.rows("DELETE FROM deadlines WHERE chat_id = ? AND id = ? RETURNING id, title, kind", chatId, id)[0] ?? null;
   }
 
   // Reminders to send now. Each deadline gets at most one (the latest due
   // stage) per run, and is marked so it is never sent twice.
   takeDue(now = Date.now()) {
     const out = [];
-    const open = this.rows("SELECT * FROM deadlines WHERE due > ? AND stage < ?", now, REMINDER_OFFSETS.length);
+    const open = this.rows("SELECT * FROM deadlines WHERE kind = 'deadline' AND due > ? AND stage < ?", now, REMINDER_OFFSETS.length);
     for (const d of open) {
       const stage = nextStage(d.due, now);
       if (stage > d.stage) {

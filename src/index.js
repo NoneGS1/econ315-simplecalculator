@@ -156,7 +156,7 @@ export default {
       if (!user) return Response.json({ error: "Open the app from Telegram." }, { status: 401 });
       const tz = tzOf(env);
       const store = storeClient(env);
-      if (!store) return Response.json({ tz, deadlines: [], personal: [], groups: [], sheets: [] });
+      if (!store) return Response.json({ tz, deadlines: [], announcements: [], personal: [], groups: [], sheets: [] });
       const student = studentOf(request.headers);
       // A calendar feed, if the user has one, follows the app's student ID.
       const following = store.calendarUpdate(user.id, student.sid, student.group).catch(() => {});
