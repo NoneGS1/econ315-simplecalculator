@@ -480,6 +480,18 @@ export function gpaMark(g, estimate = false) {
 // (`skipped`); when it gives none at all, every course counts the same
 // (`weighted` false, `credits` null). Null when no course counts. Leave
 // pass/fail courses out before.
+// The overall GPA if the semester going on now ends with `gpa`: the GPA of
+// the semesters that are over (`overall`, from gpaOf) and this one, weighted
+// by credits (or by courses, when Hero sent no credits). `now` is gpaOf of
+// everything with this semester, for its credits or courses.
+export function overallWith(overall, now, gpa) {
+  const weight = (g) => (overall.weighted ? g.credits : g.courses);
+  const before = weight(overall);
+  const added = weight(now) - before;
+  if (!(added > 0)) return overall.gpa;
+  return (overall.gpa * before + gpa * added) / (before + added);
+}
+
 export function gpaOf(subjects, creditsOf = () => null, { estimate = false, markOf = (s) => gpaMark(s.grades, estimate) } = {}) {
   const marked = list(subjects)
     .map((s) => ({ mark: num(markOf(s)), credits: creditsOf(s), estimated: s.grades.final === null }))

@@ -3,6 +3,11 @@
 All notable changes to the Economics & Data Science, Class of 2028 helper bot.
 Newest first. Each entry links to its pull request.
 
+## 2026-12-19
+
+### Added
+- **Try a GPA for this semester** ([#32](https://github.com/NoneGS1/econ315-simplecalculator/pull/32)): in the Hero tab, tap **With Fall 2026 so far** under your overall GPA to open a slider. Drag it to the GPA you might get this semester, and the app shows what your overall GPA would be and how much it would go up or down. Tap the line again to close it.
+
 ## 2026-12-18
 
 ### Added
