@@ -9,7 +9,7 @@ import { PASS, fmt } from "/calc.js";
 import { COURSES, GRADES, TERM, courseFor, courseTotal, finalNeeded, gpa, letterFor, planFinals } from "/courses.js";
 import {
   ATTENDANCE, HeroError, admissionOf, creditLookup, currentSemester, dataLayout, examNeeded, gpaMark, gpaOf, heroCredits,
-  heroAttend, heroGradebook, isLabelled, lessonKey, lessonPart, heroLogin, heroProfile, heroScores, heroSemesters, heroSubjectInfo, holdEarlyFinal, isAttendanceQr, isPassFail, SCAN_STATUS, passNeeded, passedOf, semesterOpen,
+  heroAttend, heroGradebook, isLabelled, overallWith, lessonKey, lessonPart, heroLogin, heroProfile, heroScores, heroSemesters, heroSubjectInfo, holdEarlyFinal, isAttendanceQr, isPassFail, SCAN_STATUS, passNeeded, passedOf, semesterOpen,
   termOf,
 } from "/hero.js";
 import { OFF_KEY, joinState, metaKey, partKeys, readMeta, splitState } from "/sync.js";
@@ -473,6 +473,8 @@ const hero = {
   layout: null, // the layout text, when the clipboard isn't available
   copied: false,
   scan: null, // the last QR scan: { busy } or { result, at } or { error }
+  sim: null, // the GPA tried for this semester (undefined: the slider is open at its GPA so far)
+  simData: null,
   marksFor: null, // the Hero course page's { s, c } (c: one of our courses this term)
   labeling: null, // "<course>|<lesson key>": the mark an admin is labelling
   labelBusy: false,
@@ -972,6 +974,46 @@ function heroGpa() {
 }
 
 const gpaText = (g) => g.toFixed(2);
+
+// "With Fall 2026 so far: 3.27". Tapping it opens a slider to try other GPAs
+// for this semester and see the overall GPA they'd give.
+const SIM_MIN = 1, SIM_MAX = 4.5;
+function simLine(overall, withNow, soFar, open) {
+  const names = esc(open.map((p) => semName(p.sem)).join(" and "));
+  const sim = { overall, withNow, name: names };
+  hero.simData = sim;
+  // Two semesters going on at once: no slider, just the line.
+  if (open.length !== 1) return `<div class="gpa-now">With ${names} so far: <b>${gpaText(withNow.gpa)}</b></div>`;
+  if (hero.sim === null) {
+    return `<button class="gpa-now sim-open" data-action="hero-sim" aria-expanded="false">With ${names} so far: <b>${gpaText(withNow.gpa)}</b><span class="sim-hint">${icon("chevron", "chev")}</span></button>`;
+  }
+  const value = Math.min(SIM_MAX, Math.max(SIM_MIN, hero.sim ?? soFar.gpa));
+  return `<button class="gpa-now sim-open on" data-action="hero-sim" aria-expanded="true">With ${names} so far: <b>${gpaText(withNow.gpa)}</b><span class="sim-hint">${icon("chevron", "chev")}</span></button>
+    <div class="gpa-sim">
+      <input class="slider" id="gpa-sim" type="range" min="${SIM_MIN}" max="${SIM_MAX}" step="0.01" value="${value.toFixed(2)}" style="--p: ${simFill(value)}" aria-label="${names} GPA to try">
+      <div class="sim-ends"><span>${SIM_MIN.toFixed(2)}</span><span>${SIM_MAX.toFixed(2)}</span></div>
+      <div class="sim-out" role="status" aria-live="polite">${simText(value)}</div>
+    </div>`;
+}
+// Where the slider's filled part ends (the middle of its 26px thumb).
+const simFill = (v) => `calc(13px + (100% - 26px) * ${(v - SIM_MIN) / (SIM_MAX - SIM_MIN)})`;
+function simText(value) {
+  const { overall, withNow, name } = hero.simData;
+  const next = overallWith(overall, withNow, value);
+  const d = Math.round(next * 100) - Math.round(overall.gpa * 100);
+  const change = d ? `<span class="sim-d ${d > 0 ? "up" : "down"}">${d > 0 ? "▲" : "▼"} ${(Math.abs(d) / 100).toFixed(2)}</span>` : '<span class="sim-d">same</span>';
+  return `If ${name} ends at <b>${value.toFixed(2)}</b>, your overall GPA is <b>${gpaText(next)}</b> ${change}`;
+}
+document.addEventListener("input", (e) => {
+  if (e.target.id !== "gpa-sim" || !hero.simData) return;
+  const v = Number(e.target.value);
+  // A tick at each quarter point.
+  if (Math.floor(v * 4) !== Math.floor((hero.sim ?? v) * 4)) haptic.select();
+  hero.sim = v;
+  e.target.style.setProperty("--p", simFill(v));
+  const out = $(".gpa-sim .sim-out");
+  if (out) out.innerHTML = simText(v);
+});
 let gpaPoints = []; // what the chart shows, for its tooltip
 
 // The GPA's change from the semester before: an arrow and the difference
@@ -1031,7 +1073,7 @@ function gpaSection() {
       <div class="gpa-meta">${esc(overall
     ? [overall.weighted ? `${fmt(overall.credits)} credits` : pluralize(overall.courses, "course"), pluralize(semesters, "semester")].join(" · ")
     : `An estimate · ${main.finals} of ${main.total} final grades in`)}</div>
-      ${withNow ? `<div class="gpa-now">With ${esc(open.map((p) => semName(p.sem)).join(" and "))} so far: <b>${gpaText(withNow.gpa)}</b></div>` : ""}
+      ${withNow ? simLine(overall, withNow, soFar, open) : ""}
     </div>`;
   const label = `GPA by semester: ${points.map((p) => `${semName(p.sem)} ${gpaText(p.gpa)}${p.soFar ? " so far" : ""}`).join(", ")}`;
   const chart = points.length >= 2
@@ -1835,6 +1877,11 @@ document.addEventListener("click", (e) => {
     if (hero.form) $("[data-form=hero] input[name=email]")?.focus();
   }
   if (action === "hero-scan") startScan();
+  if (action === "hero-sim") {
+    haptic.select();
+    hero.sim = hero.sim === null ? undefined : null; // undefined: open, at this semester's GPA so far
+    paintHero();
+  }
   if (action === "hero-label") {
     haptic.select();
     const key = `${hero.marksFor?.c?.id}|${e.target.closest("[data-lesson]").dataset.lesson}`;

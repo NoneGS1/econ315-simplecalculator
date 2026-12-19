@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 
 import {
   HERO_API, HeroError, admissionOf, columnsOf, creditLookup, currentSemester, dataLayout, examNeeded, finalFrom, gpaMark,
-  gpaOf, gradePoints, heroCredits, isLabelled, lessonKey, lessonPart, heroAttend, heroGradebook, heroLogin, heroProfile, heroScores, heroSemesters, heroSubjectInfo, holdEarlyFinal, isAttendanceQr, isPassFail, readAttendance, nameKey,
+  gpaOf, gradePoints, heroCredits, isLabelled, lessonKey, lessonPart, overallWith, heroAttend, heroGradebook, heroLogin, heroProfile, heroScores, heroSemesters, heroSubjectInfo, holdEarlyFinal, isAttendanceQr, isPassFail, readAttendance, nameKey,
   passNeeded, passedOf, readCredits, readGradebook, readProfile, readSubjectInfo, semesterList, semesterOpen, termOf,
 } from "../public/hero.js";
 import { COURSES, GRADES } from "../public/courses.js";
@@ -690,4 +690,17 @@ test("heroAttend opens the scanned link as it is, with the login, and nothing el
   assert.equal(calls.length, 1);
   const expired = async () => new Response(JSON.stringify({ message: "Unauthorized" }), { status: 401 });
   await assert.rejects(heroAttend("tok", link, { fetchFn: expired }), (e) => e.kind === "expired");
+});
+
+test("overallWith: the overall GPA if this semester ends with a given GPA", () => {
+  const overall = { gpa: 3, credits: 100, courses: 20, weighted: true };
+  const now = { gpa: 3.2, credits: 130, courses: 25, weighted: true };
+  assert.ok(Math.abs(overallWith(overall, now, 4) - (3 * 100 + 4 * 30) / 130) < 1e-9);
+  assert.ok(Math.abs(overallWith(overall, now, 2) - (3 * 100 + 2 * 30) / 130) < 1e-9);
+  assert.equal(overallWith(overall, now, 3), 3);
+  // No credits from Hero: every course counts the same.
+  const plain = { gpa: 3, credits: null, courses: 10, weighted: false };
+  assert.ok(Math.abs(overallWith(plain, { ...plain, courses: 15 }, 4) - 50 / 15) < 1e-9);
+  // Nothing added: the overall GPA as it is.
+  assert.equal(overallWith(overall, overall, 4.5), 3);
 });
