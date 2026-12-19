@@ -299,7 +299,8 @@ export function readGradebook(book, { ours = true } = {}) {
 // readGradebook): the midterm (Hero's midterm column, else a marked lesson
 // named like one), and for a course whose marked lessons are one of its parts
 // (course.heroLessons: Programming 2's quizzes, Circular Economy's group
-// projects), those lessons' marks, oldest first, leaving out exams. Hero
+// projects), those lessons' marks, oldest first, leaving out exams; for a
+// part that is one score (Management's participation), their average. Hero
 // keeps no mark as 0, so a lesson marked 0 can't be told from one not marked.
 // [{ key, i, v }], with i only for a part of several items.
 const EXAM_LESSON = /mid[\s-]?term|final|exam|экзамен|рубеж|imtihon/i;
@@ -313,11 +314,11 @@ export function heroScores(course, s) {
   const midterm = s.grades.periods.map((p) => p.midterm).find((v) => v !== null)
     ?? lessons.find((l) => MIDTERM_LESSON.test(named(l)))?.mark ?? null;
   if (course.parts.some((p) => p.key === "midterm") && score100(midterm)) out.push({ key: "midterm", v: midterm });
-  const part = course.parts.find((p) => p.key === course.heroLessons && p.count);
-  if (part) {
-    lessons.filter((l) => !EXAM_LESSON.test(named(l)) && score100(l.mark)).slice(0, part.count)
-      .forEach((l, i) => out.push({ key: part.key, i, v: l.mark }));
-  }
+  const part = course.parts.find((p) => p.key === course.heroLessons);
+  const marks = lessons.filter((l) => !EXAM_LESSON.test(named(l)) && score100(l.mark)).map((l) => l.mark);
+  if (part?.count) marks.slice(0, part.count).forEach((v, i) => out.push({ key: part.key, i, v }));
+  // One score (Management's participation): the average of the marks.
+  else if (part && marks.length) out.push({ key: part.key, v: Number((marks.reduce((a, b) => a + b, 0) / marks.length).toFixed(2)) });
   return out;
 }
 

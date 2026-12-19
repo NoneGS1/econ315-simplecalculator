@@ -12,7 +12,8 @@ const syllabus = (msg) => `https://t.me/c/3803621408/5/${msg}`;
 // (e.g. 6 quizzes); `best` keeps only the best N of them. `keywords` are the
 // words that mark a topic name or a deadline title as being about the course.
 // `heroLessons` names the part that the marked lessons in Hero are (see
-// heroScores in hero.js); every course's midterm comes from Hero too.
+// heroScores in hero.js): one mark each for a part of several items, their
+// average for a single one. Every course's midterm comes from Hero too.
 // The term these courses are for.
 export const TERM = "Fall 2026";
 
@@ -73,6 +74,7 @@ export const COURSES = [
     syllabus: syllabus(3215),
     materialsByProfessor: true, // the professor's own Drive; no other channel
     links: [{ icon: "📊", label: "Class participation", short: "Participation", url: sheet("1Z-4EWyiG6Wpds_BU5Y5lbUE3Sns6wrRkvncaaE9Pv7c") }],
+    heroLessons: "participation", // the marked lessons (their average, if there are several)
     finalWeight: 40,
     parts: [
       { key: "midterm", label: "Midterm", weight: 30 },
