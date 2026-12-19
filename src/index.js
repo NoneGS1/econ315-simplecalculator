@@ -12,6 +12,8 @@
 //   POST /api/calendar   The user's calendar link: {action: "link" | "reset" | "off"}.
 //   POST /api/mark-part  Group admins: what a course's marked lesson in Hero
 //                  counts as, for everyone: {course, lesson, part}.
+//   POST /api/item  Group admins: change or delete a deadline or announcement:
+//                  {id, title, date, time} or {id, remove: true}.
 //   GET  /cal/<token>.ics  Their calendar feed (deadlines and exam rows), for
 //                  calendar apps. /cal/<token> hands Apple Calendar the webcal link.
 //   cron           Every 15 minutes: sends deadline reminders.
@@ -22,7 +24,7 @@ import { InputError } from "../public/calc.js";
 import { COURSES } from "../public/courses.js";
 import { ADMIN_COMMANDS, COMMANDS, handleUpdate, makeApi, registerCommands, registerMenuButton, registerProfile } from "./bot.js";
 import { CAL_NAME, TOKEN_RE, calendarFeed, subscribePage } from "./calendar.js";
-import { reminderMessage } from "./deadlines.js";
+import { editItem, reminderMessage } from "./deadlines.js";
 import { recheckSheets } from "./rooms.js";
 import { hashText, normGroup } from "./sheets.js";
 import { DeadlineStore } from "./store.js";
@@ -45,7 +47,7 @@ const STORE_METHODS = [
   "linkSheet", "claimRecheck", "recheckSheet", "sheetFailed", "sheetsAll", "sheetsIn", "removeSheet",
   "entriesFor", "groupsIn", "getMeta", "setMeta", "knownChats",
   "calendarLink", "calendarUpdate", "calendarOff", "calendarByToken",
-  "markParts", "setMarkPart",
+  "markParts", "setMarkPart", "item", "setPost", "editItem",
 ];
 
 export class Store {
@@ -195,6 +197,26 @@ export default {
         return Response.json({ markParts });
       } catch (e) {
         console.error(`/api/mark-part: ${e.stack ?? e}`);
+        return Response.json({ error: "Couldn't save that. Try again." }, { status: 502 });
+      }
+    }
+
+    // A group admin changes or deletes a deadline or announcement in the app.
+    if (url.pathname === "/api/item") {
+      if (request.method !== "POST") return new Response("POST only", { status: 405 });
+      const user = await validateInitData(request.headers.get("X-Telegram-Init-Data"), env.BOT_TOKEN);
+      if (!user) return Response.json({ error: "Open the app from Telegram." }, { status: 401 });
+      const store = storeClient(env);
+      if (!store) return Response.json({ error: "This isn't set up on this bot." }, { status: 503 });
+      const body = await request.json().catch(() => ({}));
+      try {
+        const out = await editItem(body, {
+          api, store, tz: tzOf(env), userId: user.id, username: await botUsername(api).catch(() => null),
+          isGroupAdmin: async (chatId, userId) => (await memberOf(api, userId, [chatId])).admin,
+        });
+        return Response.json(out.body, { status: out.status });
+      } catch (e) {
+        console.error(`/api/item: ${e.stack ?? e}`);
         return Response.json({ error: "Couldn't save that. Try again." }, { status: 502 });
       }
     }

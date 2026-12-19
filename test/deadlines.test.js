@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { InputError } from "../public/calc.js";
 import { handleUpdate } from "../src/bot.js";
-import { reminderMessage } from "../src/deadlines.js";
+import { editItem, reminderMessage } from "../src/deadlines.js";
 import { Store } from "../src/index.js";
 import { DeadlineStore } from "../src/store.js";
 import { parseDeadline } from "../src/time.js";
@@ -296,4 +296,73 @@ test("usage hints: examples and date formats in <code>, so they copy and aren't 
   assert.match(text, /^⚠️ Usage: \/announce date \[time\] text\n/);
   assert.match(text, /\n<code>\/announce 20\.12 14:00 Make-up class for Game Theory, room 204<\/code>\n/);
   assert.match(text, /Date: <code>DD\.MM<\/code>, <code>DD\.MM\.YYYY<\/code> or <code>YYYY-MM-DD<\/code>\./);
+});
+
+test("the bot remembers its post about a new announcement", async () => {
+  const store = new DeadlineStore(sqlite());
+  const { api } = fakeApi();
+  await handleUpdate(api, "Econ315Bot", { message: forumMsg("/announce 05.12 14:00 Class") }, { store, tz: TZ, now: NOW });
+  assert.equal(store.upcoming(-100, NOW)[0].post_id, 99);
+});
+
+test("admins edit an announcement in the app: post updated, topic told of the new time", async () => {
+  const store = new DeadlineStore(sqlite());
+  const id = store.add({ chatId: -100, threadId: 77, title: "Make-up class", due: Date.parse("2026-12-05T09:00:00Z"), now: NOW, kind: "event" });
+  store.setPost(id, 55);
+  const { api, calls } = fakeApi();
+  const ctx = { api, store, tz: TZ, userId: 42, username: "Econ315Bot", now: NOW, isGroupAdmin: async (chat, user) => chat === -100 && user === 42 };
+
+  // Only the text: the post changes, nobody is told.
+  let out = await editItem({ id, title: "Make-up class, room 204", date: "2026-12-05", time: "14:00" }, ctx);
+  assert.deepEqual(out, { status: 200, body: { ok: true } });
+  assert.deepEqual(calls.map(([m]) => m), ["editMessageText"]);
+  assert.equal(calls[0][1].message_id, 55);
+  assert.match(calls[0][1].text, /Make-up class, room 204<\/b>\n🗓 Sat 5 Dec, 14:00/);
+
+  // A new day, all day: the topic hears about it.
+  calls.length = 0;
+  out = await editItem({ id, title: "Make-up class, room 204", date: "2026-12-06", time: "" }, ctx);
+  assert.equal(out.status, 200);
+  const [, note] = calls.find(([m]) => m === "sendMessage");
+  assert.equal(note.message_thread_id, 77);
+  assert.match(note.text, /^✏️ <b>New time<\/b>\n<b>Make-up class, room 204<\/b>\n🗓 Sun 6 Dec · all day\n<i>was Sat 5 Dec, 14:00 \(Tashkent time\)<\/i>$/);
+  const row = store.item(id);
+  assert.deepEqual([row.title, row.all_day, row.due], ["Make-up class, room 204", 1, Date.parse("2026-12-06T18:59:00Z")]);
+
+  // Deleted: the post is struck through and the topic told.
+  calls.length = 0;
+  out = await editItem({ id, remove: true }, ctx);
+  assert.equal(out.status, 200);
+  assert.equal(store.item(id), null);
+  assert.match(calls.find(([m]) => m === "editMessageText")[1].text, /^🗑 <s>Make-up class, room 204<\/s>\n<i>Cancelled<\/i>$/);
+  assert.match(calls.find(([m]) => m === "sendMessage")[1].text, /^🗑 <b>Cancelled<\/b>\n<b>Make-up class, room 204<\/b>\n<i>was Sun 6 Dec · all day<\/i>$/);
+  assert.equal((await editItem({ id, remove: true }, ctx)).status, 404);
+});
+
+test("editing a deadline restarts its reminders; checks on who and what", async () => {
+  const store = new DeadlineStore(sqlite());
+  const id = store.add({ chatId: -100, title: "HW", due: NOW + 2 * D, now: NOW }); // the 3-day reminder is skipped
+  const { api, calls } = fakeApi();
+  const ctx = { api, store, tz: TZ, userId: 42, username: null, now: NOW, isGroupAdmin: async () => true };
+  assert.equal((await editItem({ id, title: "HW", date: "2026-12-04", time: "" }, ctx)).status, 200); // 23:59, 10 days ahead
+  assert.equal(store.item(id).due, Date.parse("2026-12-04T18:59:00Z"));
+  assert.deepEqual(store.takeDue(Date.parse("2026-12-01T19:00:00Z")).map((r) => r.label), ["in 3 days"]);
+  assert.match(calls.find(([m]) => m === "sendMessage")[1].text, /^✏️ <b>New deadline time<\/b>/);
+  assert.ok(!calls.some(([m]) => m === "editMessageText")); // no post known
+
+  const bad = async (body, status, re) => {
+    const out = await editItem(body, ctx);
+    assert.equal(out.status, status, JSON.stringify(body));
+    assert.match(out.body.error, re);
+  };
+  await bad({ id, title: "HW", date: "2026-11-20", time: "10:00" }, 400, /already in the past/);
+  await bad({ id, title: "", date: "2026-12-04", time: "10:00" }, 400, /Add a title/);
+  await bad({ id, title: "HW", date: "2026-02-31", time: "10:00" }, 400, /doesn't exist/);
+  await bad({ id, title: "HW", date: "tomorrow", time: "10:00" }, 400, /Pick a date/);
+  await bad({ id, title: "HW", date: "2026-12-04" }, 400, /Pick a date/);
+  await bad({ id: 999, title: "HW", date: "2026-12-04", time: "" }, 404, /isn't there/);
+  const notAdmin = await editItem({ id, remove: true }, { ...ctx, isGroupAdmin: async () => false });
+  assert.equal(notAdmin.status, 403);
+  assert.match(notAdmin.body.error, /Only admins of its group/);
+  assert.ok(store.item(id));
 });

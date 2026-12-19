@@ -252,6 +252,7 @@ const ICONS = {
   idcard: '<rect x="2.5" y="4.5" width="19" height="15" rx="2.5"/><circle cx="8.5" cy="11" r="2.3"/><path d="M5.3 16.3c.6-1.5 1.7-2.3 3.2-2.3s2.6.8 3.2 2.3M14.5 9.5h4M14.5 13h3"/>',
   refresh: '<path d="M20.5 12a8.5 8.5 0 1 1-2.5-6"/><path d="M20.5 3.5V8H16"/>',
   chevron: '<path d="m9 6 6 6-6 6"/>',
+  pencil: '<path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/><path d="m14.5 5.5 3 3"/>',
   link: '<path d="M10 13.5a4.5 4.5 0 0 0 6.4.4l3-3a4.5 4.5 0 0 0-6.4-6.4l-1.5 1.5"/><path d="M14 10.5a4.5 4.5 0 0 0-6.4-.4l-3 3a4.5 4.5 0 0 0 6.4 6.4l1.5-1.5"/>',
   back: '<path d="m15 5-7 7 7 7"/>',
   qr: '<rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1.2"/><rect x="14" y="3.5" width="6.5" height="6.5" rx="1.2"/><rect x="3.5" y="14" width="6.5" height="6.5" rx="1.2"/><path d="M14 14h2.5v2.5H14zM20.5 14v.01M14 20.5h.01M17.5 20.5h3v-3"/>',
@@ -388,33 +389,117 @@ function timeLeft(due, now = Date.now()) {
 
 // One deadline: time left, title, course (or topic) and when it's due.
 // `timeOnly` drops the day, for lists already grouped under Today/Tomorrow.
-function deadlineRow(d, tz, { timeOnly = false, tag = true } = {}) {
+function deadlineRow(d, tz, { timeOnly = false, tag = true, editable = false } = {}) {
   const course = tag ? courseFor(d.title, d.topic) : null;
   const label = course ? `${course.emoji} ${course.short}` : tag && d.topic ? `# ${d.topic}` : "";
   const when = timeOnly ? dueText(tz, d.due).split(", ").pop() : dueText(tz, d.due);
   const left = timeLeft(d.due);
-  return `<a class="row" href="${esc(d.link)}" data-link>
-      <div class="due ${left.urgency}"><b>${left.text}</b><small>left</small></div>
+  return itemRow(d, tz, editable, `<div class="due ${left.urgency}"><b>${left.text}</b><small>left</small></div>
       <div class="body"><div class="t">${esc(d.title)}</div>
-        <div class="s">${label ? `<span class="tag">${esc(label)}</span> · ` : ""}${when}</div></div>
-      ${chevron}</a>`;
+        <div class="s">${label ? `<span class="tag">${esc(label)}</span> · ` : ""}${when}</div></div>`);
+}
+
+// A deadline or announcement row: a link to its topic or, while an admin is
+// editing the list, a button that opens its form (below the row).
+function itemRow(d, tz, editable, inner) {
+  if (!editable) return `<a class="row" href="${esc(d.link)}" data-link>${inner}${chevron}</a>`;
+  const open = dlEdit.open === d.id;
+  return `<button class="row${open ? " picking" : ""}" data-action="item-open" data-id="${d.id}" aria-expanded="${open}">${inner}
+      <span class="row-edit">${icon("pencil")}</span></button>${open ? itemForm(d, tz) : ""}`;
 }
 
 // An announcement (a make-up class, a guest lecture…): its date instead of a
 // countdown, as nothing is due. Tapping it opens its topic, like a deadline.
-function announcementRow(a, tz, { tag = true } = {}) {
+function announcementRow(a, tz, { tag = true, editable = false } = {}) {
   const course = tag ? courseFor(a.title, a.topic) : null;
   const label = course ? `${course.emoji} ${course.short}` : tag && a.topic ? `# ${a.topic}` : "";
   const on = !a.allDay && a.due <= Date.now();
   const when = a.allDay ? `${dueText(tz, a.due).split(", ")[0]} · all day` : on ? "On now" : dueText(tz, a.due);
   const tile = on ? "<b>Now</b><small>on</small>"
     : `<b>${fmtIn(tz, { day: "numeric" }).format(a.due)}</b><small>${fmtIn(tz, { month: "short" }).format(a.due)}</small>`;
-  return `<a class="row" href="${esc(a.link)}" data-link>
-      <div class="due ann${on ? " on" : ""}">${tile}</div>
+  return itemRow({ ...a, kind: "event" }, tz, editable, `<div class="due ann${on ? " on" : ""}">${tile}</div>
       <div class="body"><div class="t">${esc(a.title)}</div>
-        <div class="s">${label ? `<span class="tag">${esc(label)}</span> · ` : ""}<span class="nw">${when}</span></div></div>
-      ${chevron}</a>`;
+        <div class="s">${label ? `<span class="tag">${esc(label)}</span> · ` : ""}<span class="nw">${when}</span></div></div>`);
 }
+
+// ---- Admins: change or delete a deadline or announcement -------------------------
+// "Edit" on the Deadlines tab turns the rows into buttons; each opens a form.
+// The bot updates its post about it, and tells the topic when the time changes
+// or it's deleted. Only admins of the item's group may (the server checks).
+const dlEdit = { editing: false, open: null, busy: false, error: null };
+const timeIn = (tz, ms) => fmtIn(tz, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(ms);
+function itemForm(d, tz) {
+  const event = d.kind === "event";
+  return `<form class="item-form" data-form="item" data-id="${d.id}" data-kind="${event ? "event" : "deadline"}" novalidate>
+      <input class="num" name="title" value="${esc(d.title)}" maxlength="200" autocomplete="off" aria-label="${event ? "Announcement" : "Deadline"}">
+      <div class="item-when">
+        <input class="num" type="date" name="date" value="${dayKey(tz, d.due)}" aria-label="Date">
+        <input class="num" type="time" name="time" value="${event && d.allDay ? "" : timeIn(tz, d.due)}" aria-label="Time">
+      </div>
+      <p class="me-note">${event ? "No time: it's for the whole day." : "No time: due at 23:59."} A new time or deleting it is posted in its topic.</p>
+      ${dlEdit.error ? `<p class="item-error" role="alert">${esc(dlEdit.error)}</p>` : ""}
+      <div class="item-btns">
+        <button class="btn${dlEdit.busy ? " spin" : ""}" type="submit"${dlEdit.busy ? " disabled" : ""}>Save</button>
+        <button class="link-btn" type="button" data-action="item-cancel">Cancel</button>
+        <button class="link-btn danger" type="button" data-action="item-delete"${dlEdit.busy ? " disabled" : ""}>Delete</button>
+      </div>
+    </form>`;
+}
+async function saveItem(body) {
+  dlEdit.busy = true;
+  dlEdit.error = null;
+  paintDeadlines();
+  const r = await fetch("/api/item", {
+    method: "POST",
+    headers: { "X-Telegram-Init-Data": tg.initData, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  }).then(async (res) => (res.ok ? res.json() : { error: (await res.json().catch(() => ({}))).error || "Couldn't save that." }))
+    .catch(() => ({ error: "Couldn't save that. Check your connection." }));
+  dlEdit.busy = false;
+  if (r.error) {
+    dlEdit.error = r.error;
+    haptic.warn();
+    return void paintDeadlines();
+  }
+  haptic.done();
+  dlEdit.open = null;
+  refreshData();
+}
+document.addEventListener("submit", (e) => {
+  const form = e.target.closest("[data-form=item]");
+  if (!form) return;
+  e.preventDefault();
+  if (dlEdit.busy) return;
+  const f = new FormData(form);
+  saveItem({ id: Number(form.dataset.id), title: String(f.get("title")).trim(), date: f.get("date"), time: f.get("time") });
+});
+document.addEventListener("click", (e) => {
+  const el = e.target.closest("[data-action^=item-]");
+  if (!el || dlEdit.busy) return;
+  const action = el.dataset.action;
+  if (action === "item-mode") {
+    haptic.select();
+    dlEdit.editing = !dlEdit.editing;
+    dlEdit.open = null;
+    dlEdit.error = null;
+  }
+  if (action === "item-open") {
+    haptic.select();
+    const id = Number(el.dataset.id);
+    dlEdit.open = dlEdit.open === id ? null : id;
+    dlEdit.error = null;
+  }
+  if (action === "item-cancel") dlEdit.open = null;
+  if (action === "item-delete") {
+    const form = el.closest("[data-form=item]");
+    const event = form.dataset.kind === "event";
+    const title = form.querySelector("[name=title]").defaultValue;
+    return void confirmThen(`Delete “${title}”? The bot will post in its topic that it's ${event ? "cancelled" : "removed"}.`,
+      () => saveItem({ id: Number(form.dataset.id), remove: true }));
+  }
+  paintDeadlines();
+  if (action === "item-open" && dlEdit.open) $("[data-form=item] [name=title]")?.focus({ preventScroll: true });
+});
 
 // Today, Tomorrow, Next 7 days, Later (dates in the group's time zone).
 function groupDeadlines(list, tz, now = Date.now()) {
@@ -2373,23 +2458,41 @@ function renderDeadlines() {
     $("#dl-sub").textContent = `From your class groups · ${tzName(r.tz)} time`;
     const me = meSection(r);
     $("#me").innerHTML = me;
-    // Announcements first: there are few, and they go once they've happened.
-    const ann = r.announcements ?? [];
-    const annList = ann.length
-      ? `<h2 class="section-head">Announcements<span class="aside">${ann.length}</span></h2>
-        <section class="card list deadlines">${ann.map((a) => announcementRow(a, r.tz)).join("")}</section>`
-      : "";
-    if (!r.deadlines.length) {
-      body.innerHTML = me || ann.length
-        ? `${annList}<h2 class="section-head">Class deadlines</h2><p class="note flat">No upcoming deadlines. 🎉 Admins add them with /deadline in the group.</p>`
-        : emptyState("🎉", "No upcoming deadlines", "Admins add them with /deadline in the group.");
-      return;
-    }
-    body.innerHTML = annList + groupDeadlines(r.deadlines, r.tz).map(([label, items]) => `
-      <h2 class="section-head">${label}<span class="aside">${items.length}</span></h2>
-      <section class="card list deadlines">${items.map((d) => deadlineRow(d, r.tz, { timeOnly: label === "Today" || label === "Tomorrow" })).join("")}</section>`)
-      .join("") + '<p class="note">Tap a deadline to open its topic in the group. The bot reminds that topic 3 days, 1 day and 3 hours before.</p>';
+    paintDeadlines(r);
   });
+}
+
+// The announcements and deadlines (again after an edit, without reading them anew).
+function paintDeadlines(r) {
+  if (!r) return void loadData().then((d) => !d.error && paintDeadlines(d));
+  const body = $("#dl-body");
+  if (!body || r.error) return;
+  const me = $("#me")?.innerHTML.trim();
+  const ann = r.announcements ?? [];
+  const editable = isAdmin && dlEdit.editing;
+  // Admins: one Edit/Done button, on the first heading.
+  let first = isAdmin && (ann.length || r.deadlines.length);
+  const head = (label, count) => {
+    const mode = first ? `<button data-action="item-mode">${dlEdit.editing ? "Done" : "Edit"}</button>` : "";
+    first = false;
+    return `<h2 class="section-head">${label}<span class="head-end">${count ? `<span class="aside">${count}</span>` : ""}${mode}</span></h2>`;
+  };
+  // Announcements first: there are few, and they go once they've happened.
+  const annList = ann.length
+    ? `${head("Announcements", ann.length)}
+      <section class="card list deadlines">${ann.map((a) => announcementRow(a, r.tz, { editable })).join("")}</section>`
+    : "";
+  const hint = editable ? '<p class="note">Tap one to change its text or time, or to delete it.</p>' : "";
+  if (!r.deadlines.length) {
+    body.innerHTML = me || ann.length
+      ? `${annList}${hint}<h2 class="section-head">Class deadlines</h2><p class="note flat">No upcoming deadlines. 🎉 Admins add them with /deadline in the group.</p>`
+      : emptyState("🎉", "No upcoming deadlines", "Admins add them with /deadline in the group.");
+    return;
+  }
+  body.innerHTML = annList + groupDeadlines(r.deadlines, r.tz).map(([label, list]) => `
+    ${head(label, list.length)}
+    <section class="card list deadlines">${list.map((d) => deadlineRow(d, r.tz, { timeOnly: label === "Today" || label === "Tomorrow", editable })).join("")}</section>`)
+    .join("") + (hint || '<p class="note">Tap a deadline to open its topic in the group. The bot reminds that topic 3 days, 1 day and 3 hours before.</p>');
 }
 
 // ---- "Add to calendar": a feed of the deadlines and the student's exams ---------------
@@ -2431,7 +2534,7 @@ function calCard() {
   if (!cal.url) {
     return `<section class="card list icons"><button class="row" data-action="cal-get"${cal.busy ? " disabled" : ""}>
         <div class="tile cal">${icon("calendar")}</div>
-        <div class="body"><div class="t">Add to your calendar</div><div class="s">Deadlines and your exams, in Google or Apple Calendar</div></div>
+        <div class="body"><div class="t">Add to your calendar</div><div class="s">Deadlines, announcements and your exams</div></div>
         ${cal.busy ? '<span class="val">…</span>' : chevron}</button></section>${err}`;
   }
   const row = (action, tile, ic, title, sub, end = chevron) => `<button class="row" data-action="${action}"${cal.busy ? " disabled" : ""}>
@@ -2448,7 +2551,7 @@ function calCard() {
     </section>
     ${cal.text ? `<input class="cal-url" readonly value="${esc(cal.url)}" aria-label="Calendar link">` : ""}
     ${err}
-    <p class="note">Your calendar updates by itself every few hours, with new deadlines and your exam times and rooms. Anyone with the link sees them, so keep it to yourself.</p>
+    <p class="note">Your calendar updates by itself every few hours, with new deadlines, announcements and your exam times and rooms. Anyone with the link sees them, so keep it to yourself.</p>
     ${cal.ask
       ? `<div class="cal-ask"><span>${confirm}</span>
           <button class="link-btn danger" data-action="cal-${cal.ask}-yes">${cal.ask === "reset" ? "Make a new link" : "Turn off"}</button>

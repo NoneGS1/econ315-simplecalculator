@@ -430,6 +430,41 @@ test("/api/mark-part: admins say what a Hero mark counts as, for everyone", asyn
   }
 });
 
+test("/api/item: admins change or delete a deadline or announcement through the worker", async () => {
+  const obj = new Store({ storage: { sql: sqlite() } });
+  const env = {
+    BOT_TOKEN: TOKEN, TIMEZONE: TZ,
+    STORE: { idFromName: () => "main", get: () => ({ fetch: (url, init) => obj.fetch(new Request(url, init)) }) },
+  };
+  const id = obj.db.add({ chatId: -100, threadId: 5, title: "Guest lecture", due: Date.now() + 2 * D, kind: "event" });
+  let status = "member";
+  const sent = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const method = String(url).split("/").pop();
+    if (method === "sendMessage" || method === "editMessageText") sent.push(method);
+    const result = method === "getChatMember" ? { status } : method === "getMe" ? { username: "Econ315Bot" } : { message_id: 1 };
+    return Response.json({ ok: true, result });
+  };
+  try {
+    const call = (body, { method = "POST", init = true } = {}) => worker.fetch(new Request("https://x.workers.dev/api/item", {
+      method, body: body && JSON.stringify(body), headers: init ? { "X-Telegram-Init-Data": initData() } : {},
+    }), env);
+    assert.equal((await call(null, { method: "GET" })).status, 405);
+    assert.equal((await call({ id, remove: true }, { init: false })).status, 401);
+    assert.equal((await call({ id, remove: true })).status, 403);
+    status = "administrator";
+    const day = new Date(Date.now() + 3 * D).toISOString().slice(0, 10);
+    assert.equal((await call({ id, title: "Guest lecture, hall B", date: day, time: "15:30" })).status, 200);
+    assert.equal(obj.db.item(id).title, "Guest lecture, hall B");
+    assert.deepEqual(sent, ["sendMessage"]); // the new time, told in the topic; no post to edit
+    assert.equal((await call({ id, remove: true })).status, 200);
+    assert.equal(obj.db.item(id), null);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 test("calendar feed: link, feed, student ID, new link and off", async () => {
   const obj = new Store({ storage: { sql: sqlite() } });
   const env = {
