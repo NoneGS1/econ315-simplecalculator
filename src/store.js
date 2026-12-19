@@ -106,7 +106,8 @@ export class DeadlineStore {
     )`);
     // Announcements (make-up classes, guest lectures…) are kept here too, as
     // kind "event": never reminded. all_day: no time was given (due is 23:59).
-    for (const column of ["kind TEXT NOT NULL DEFAULT 'deadline'", "all_day INTEGER NOT NULL DEFAULT 0"]) {
+    // post_id: the bot's post about it in the group, kept up to date on edits.
+    for (const column of ["kind TEXT NOT NULL DEFAULT 'deadline'", "all_day INTEGER NOT NULL DEFAULT 0", "post_id INTEGER"]) {
       try {
         this.rows(`ALTER TABLE deadlines ADD COLUMN ${column}`);
       } catch {
@@ -285,6 +286,26 @@ export class DeadlineStore {
   // Every group's upcoming deadlines (the mini app filters by membership).
   allUpcoming(now = Date.now(), limit = 100) {
     return this.rows(`${WITH_TOPIC} WHERE ${UPCOMING} ORDER BY d.due LIMIT ?`, now - EVENT_SHOWS, now, limit);
+  }
+
+  // One deadline or announcement, with its topic's name.
+  item(id) {
+    return this.rows(`${WITH_TOPIC} WHERE d.id = ?`, id)[0] ?? null;
+  }
+
+  setPost(id, messageId) {
+    this.rows("UPDATE deadlines SET post_id = ? WHERE id = ?", messageId, id);
+  }
+
+  // Changes the text and time. A deadline's reminders start again from the
+  // new time (those already past are skipped, as when it was added).
+  editItem(id, { title, due, allDay = false }, now = Date.now()) {
+    const [row] = this.rows("SELECT kind, stage FROM deadlines WHERE id = ?", id);
+    if (!row) return null;
+    const event = row.kind === "event";
+    this.rows("UPDATE deadlines SET title = ?, due = ?, all_day = ?, stage = ? WHERE id = ?",
+      title, due, event && allDay ? 1 : 0, event ? row.stage : nextStage(due, now), id);
+    return this.item(id);
   }
 
   remove(chatId, id) {

@@ -213,9 +213,12 @@ async function onCommand(api, username, msg, opts) {
     const out = await deadlineCommand(cmd, args, msg, { api, store: opts.store, tz: opts.tz, now: opts.now, username });
     if (!out) return;
     if (out.public) {
-      return api("sendMessage", {
+      const sent = await api("sendMessage", {
         chat_id: msg.chat.id, ...topicOf(msg), text: out.public, ...HTML, ...markup({ markup: out.markup }),
       });
+      // So an edit in the app can update the post too.
+      if (out.itemId && sent?.message_id) await opts.store.setPost(out.itemId, sent.message_id);
+      return sent;
     }
     reply = { text: out.private, markup: out.markup };
   } else if (["sheet", "sheets", "sheet_delete"].includes(cmd)) {

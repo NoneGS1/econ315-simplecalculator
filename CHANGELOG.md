@@ -6,6 +6,7 @@ Newest first. Each entry links to its pull request.
 ## 2026-12-19
 
 ### Added
+- **Edit deadlines and announcements in the app** ([#35](https://github.com/NoneGS1/econ315-simplecalculator/pull/35)): group admins see **Edit** on the Deadlines tab. Tap a deadline or announcement to change its text, date or time, or to delete it. The bot updates its post in the topic, and when the time changes or it's deleted it posts a short note there so everyone sees it. A deadline's reminders follow its new time.
 - **Announcements** ([#33](https://github.com/NoneGS1/econ315-simplecalculator/pull/33)): group admins can post make-up classes, guest lectures, days off and the like with `/announce 20.12 14:00 Make-up class, room 204` in the topic it's about (leave out the time for a whole-day one). They show in their own **Announcements** section at the top of the Deadlines tab, with the date instead of a countdown, and on the course's page and in your calendar. Unlike deadlines, the bot sends no reminders for them.
 - **Try a GPA for this semester** ([#32](https://github.com/NoneGS1/econ315-simplecalculator/pull/32)): in the Hero tab, tap **With Fall 2026 so far** under your overall GPA to open a slider. Drag it to the GPA you might get this semester, and the app shows what your overall GPA would be and how much it would go up or down. Tap the line again to close it.
 

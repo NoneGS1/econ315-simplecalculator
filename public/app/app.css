@@ -304,6 +304,21 @@ button { font: inherit; color: inherit; }
 .due.ann b { font-size: 17px; line-height: 1.05; }
 .due.ann small { color: inherit; opacity: .8; text-transform: uppercase; letter-spacing: .03em; }
 .due.ann.on b { font-size: 15px; }
+/* Admins editing deadlines and announcements. */
+.section-head .head-end { display: inline-flex; align-items: baseline; gap: 12px; }
+.row-edit { flex: none; display: inline-flex; color: var(--link); }
+.row-edit .ic { width: 18px; height: 18px; }
+.item-form { display: flex; flex-direction: column; gap: 8px; padding: 4px 16px 14px; }
+.item-form .num { width: 100%; min-width: 0; text-align: left; font-weight: 500; letter-spacing: 0; }
+.item-form [name=title] { font-variant-numeric: normal; }
+.item-when { display: flex; gap: 8px; }
+.item-when .num { flex: 1 1 0; padding: 0 8px; font-size: 15px; }
+.item-form .me-note { margin: 0 2px; }
+.item-error { margin: 0 2px; color: var(--bad); font-size: 13.5px; }
+.item-btns { display: flex; align-items: center; gap: 18px; margin-top: 2px; }
+.item-btns .link-btn { margin-top: 0; }
+.item-btns .danger { margin-left: auto; }
+.list.deadlines .row.picking { background: var(--track); }
 .list.deadlines { --inset: 80px; }
 .tag { color: var(--text); font-weight: 500; opacity: .75; }
 .empty-state { text-align: center; padding: 30px 20px 26px; }

@@ -124,6 +124,8 @@ If an ephemeral reply isn't possible, the bot doesn't post marks in the group. I
 
 **Announcements.** For things that aren't due, such as a make-up class or a guest lecture, admins use `/announce 20.12 14:00 Make-up class for Game Theory, room 204` (or `/event`) in the topic it's about. Without a time (`/announce 22.12 No classes`) it's for the whole day. The bot posts it in the topic with a button to the app, and it shows in the app's Deadlines tab, on its course's page and in the calendar feed. There are no reminders. `/deadlines` lists announcements apart from deadlines, and `/deadline_delete <id>` (or `/announce_delete`) removes one.
 
+**Editing in the app.** Group admins see **Edit** on the Deadlines tab. It turns the deadlines and announcements into buttons; tapping one opens a form to change its text, date and time (an announcement with no time is for the whole day, a deadline with no time is due at 23:59), or to delete it. The app sends this to `/api/item`, which checks that the user is an admin of that item's group. The bot then updates its own post about it in the topic, and when the time changes or it's deleted, posts a short note there too, since Telegram doesn't tell anyone about edits. A deadline's reminders start again from its new time. Calendars pick up the change on their next refresh.
+
 The list shows each deadline's topic. The bot learns a topic's name when `/deadline` is used in it, and when a topic is created or renamed.
 
 **`/pin_app`** (admins) posts the app's buttons in the current topic and pins them: Open app, Deadlines and Materials, plus the course itself in a course's topic. Telegram has no menu button for bots in groups, so this is the quickest way in from the group. It needs the "Pin messages" admin right.

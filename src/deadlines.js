@@ -36,6 +36,27 @@ const deadlinesButton = (username, text) =>
 
 // When an announcement is: "Sat 20 Dec, 14:00 (Tashkent time)", or the day alone.
 const eventWhen = (d, tz) => (d.all_day ? `${formatDay(tz, d.due)} · all day` : `${formatDate(tz, d.due)} (${esc(tzName(tz))} time)`);
+const when = (d, tz) => (d.kind === "event" ? eventWhen(d, tz) : `${formatDate(tz, d.due)} (${esc(tzName(tz))} time)`);
+
+// The bot's post about a new deadline or announcement (d: a row of the store).
+export function postText(d, tz, now = Date.now()) {
+  if (d.kind === "event") {
+    return [
+      "📣 <b>Announcement</b>",
+      `<b>${esc(d.title)}</b>`,
+      `🗓 ${eventWhen(d, tz)}`,
+      "",
+      `<i>It's in the app's Deadlines tab. id <code>#${d.id}</code></i>`,
+    ].join("\n");
+  }
+  return [
+    "📌 <b>New deadline</b>",
+    `<b>${esc(d.title)}</b>`,
+    `🗓 ${formatDate(tz, d.due)} (${esc(tzName(tz))} time) · ${timeLeft(d.due, now)}`,
+    "",
+    `<i>I'll remind this topic 3 days, 1 day and 3 hours before. id <code>#${d.id}</code></i>`,
+  ].join("\n");
+}
 
 // Returns { public: text } to post in the topic, or { private: text } to show
 // only to the sender; either may come with `markup` (an inline keyboard).
@@ -89,14 +110,9 @@ export async function deadlineCommand(cmd, args, msg, { api, store, tz, now = Da
         chatId: msg.chat.id, threadId, title, due, createdBy: msg.from?.id ?? null, now, kind: "event", allDay: !timed,
       });
       return {
-        public: [
-          "📣 <b>Announcement</b>",
-          `<b>${esc(title)}</b>`,
-          `🗓 ${eventWhen({ due, all_day: !timed }, tz)}`,
-          "",
-          `<i>It's in the app's Deadlines tab. id <code>#${id}</code></i>`,
-        ].join("\n"),
+        public: postText({ id, kind: "event", title, due, all_day: !timed }, tz, now),
         markup: deadlinesButton(username, "🗓 Open in the app"),
+        itemId: id,
       };
     } catch (e) {
       if (e instanceof InputError) return { private: `⚠️ ${hint(e.message)}` };
@@ -112,14 +128,9 @@ export async function deadlineCommand(cmd, args, msg, { api, store, tz, now = Da
       if (threadId && topic) await store.setTopic(msg.chat.id, threadId, topic);
       const id = await store.add({ chatId: msg.chat.id, threadId, title, due, createdBy: msg.from?.id ?? null, now });
       return {
-        public: [
-          "📌 <b>New deadline</b>",
-          `<b>${esc(title)}</b>`,
-          `🗓 ${formatDate(tz, due)} (${esc(tzName(tz))} time) · ${timeLeft(due, now)}`,
-          "",
-          `<i>I'll remind this topic 3 days, 1 day and 3 hours before. id <code>#${id}</code></i>`,
-        ].join("\n"),
+        public: postText({ id, kind: "deadline", title, due }, tz, now),
         markup: deadlinesButton(username, "🗓 All deadlines"),
+        itemId: id,
       };
     } catch (e) {
       if (e instanceof InputError) return { private: `⚠️ ${hint(e.message)}` };
@@ -134,6 +145,55 @@ export async function deadlineCommand(cmd, args, msg, { api, store, tz, now = Da
     return { private: removed ? `🗑 Removed: <b>${esc(removed.title)}</b>` : `No deadline or announcement with id #${id} in this group.` };
   }
   return null;
+}
+
+// An admin changes or deletes a deadline or announcement in the app.
+// body: { id, title, date: "2026-12-20", time: "14:00" or "" } or { id, remove: true }.
+// The bot's post about it is updated too, and when the time changes or it is
+// deleted, the topic is told (Telegram doesn't notify anyone of edits).
+// Returns { status, body } for the response.
+export async function editItem(body, { api, store, tz, userId, username, isGroupAdmin, now = Date.now() }) {
+  const id = Number(body?.id);
+  const row = Number.isInteger(id) && id > 0 ? await store.item(id) : null;
+  if (!row) return { status: 404, body: { error: "It isn't there any more. Pull down to refresh." } };
+  if (!(await isGroupAdmin(row.chat_id, userId))) return { status: 403, body: { error: "Only admins of its group can change this." } };
+  const event = row.kind === "event";
+  const thread = row.thread_id ? { message_thread_id: row.thread_id } : {};
+  const button = deadlinesButton(username, "🗓 Open in the app");
+  const send = (text) => api("sendMessage", { chat_id: row.chat_id, ...thread, text, parse_mode: "HTML",
+    ...(button ? { reply_markup: button } : {}) }).catch((e) => console.log(String(e)));
+  const fixPost = (text, markup) => row.post_id && api("editMessageText", {
+    chat_id: row.chat_id, message_id: row.post_id, text, parse_mode: "HTML", ...(markup ? { reply_markup: markup } : {}),
+  }).catch((e) => console.log(String(e))); // too old to edit, or deleted
+
+  if (body.remove) {
+    await store.remove(row.chat_id, row.id);
+    await fixPost(`🗑 <s>${esc(row.title)}</s>\n<i>${event ? "Cancelled" : "Removed"}</i>`);
+    await send(`🗑 <b>${event ? "Cancelled" : "Deadline removed"}</b>\n<b>${esc(row.title)}</b>\n<i>was ${when(row, tz)}</i>`);
+    return { status: 200, body: { ok: true } };
+  }
+
+  const date = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(body.date ?? ""));
+  const time = String(body.time ?? "").trim();
+  if (!date || (time && !/^\d{1,2}:\d{2}$/.test(time)) || (!time && !event && body.time !== "")) {
+    return { status: 400, body: { error: "Pick a date (and a time)." } };
+  }
+  let parsed;
+  try {
+    // An announcement that is on right now may be saved with its own time.
+    parsed = parseDeadline(`${date[1]}-${date[2]}-${date[3]} ${time} ${String(body.title ?? "").trim()}`, tz,
+      Math.min(now, row.due - 1), { announce: event });
+  } catch (e) {
+    if (e instanceof InputError) return { status: 400, body: { error: e.message.split("\n")[0] } };
+    throw e;
+  }
+  const { due, title, timed } = parsed;
+  if (due !== row.due && due <= now) return { status: 400, body: { error: "That time is already in the past." } };
+  const after = await store.editItem(row.id, { title, due, allDay: !timed }, now);
+  const moved = after.due !== row.due || after.all_day !== row.all_day;
+  if (title !== row.title || moved) await fixPost(postText(after, tz, now), button);
+  if (moved) await send(`✏️ <b>${event ? "New time" : "New deadline time"}</b>\n<b>${esc(title)}</b>\n🗓 ${when(after, tz)}\n<i>was ${when(row, tz)}</i>`);
+  return { status: 200, body: { ok: true } };
 }
 
 export const reminderText = (d, tz) =>
