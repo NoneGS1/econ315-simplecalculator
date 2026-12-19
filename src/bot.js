@@ -21,7 +21,8 @@ export const COMMANDS = [
 // Extra commands shown only to group admins.
 export const ADMIN_COMMANDS = [
   { command: "deadline", description: "Add a deadline: /deadline 05.12 23:59 Title", public: true },
-  { command: "deadline_delete", description: "Remove a deadline: /deadline_delete id" },
+  { command: "deadline_delete", description: "Remove a deadline or announcement: /deadline_delete id" },
+  { command: "announce", description: "Announce a make-up class, guest lecture…: /announce 20.12 14:00 Text", public: true },
   { command: "pin_app", description: "Post and pin an 'Open app' button in this topic", public: true },
   { command: "sheet", description: "Link a Google Sheet of exam rooms: /sheet link [name] [first day]", public: true },
   { command: "sheets", description: "List the linked sheets" },
@@ -207,7 +208,7 @@ async function onCommand(api, username, msg, opts) {
       text: "🗓 The app shows the deadlines of every class group you're in.",
       markup: { inline_keyboard: [[openButton("🗓 Open deadlines", msg, username, opts.appUrl, "deadlines")]] },
     };
-  } else if (["deadline", "deadlines", "deadline_delete"].includes(cmd)) {
+  } else if (["deadline", "deadlines", "deadline_delete", "announce", "event", "announce_delete"].includes(cmd)) {
     if (!opts.store) return;
     const out = await deadlineCommand(cmd, args, msg, { api, store: opts.store, tz: opts.tz, now: opts.now, username });
     if (!out) return;

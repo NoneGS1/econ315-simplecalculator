@@ -80,6 +80,20 @@ function deadlineEvent(d, { host, stamp }) {
   ];
 }
 
+function announcementEvent(a, { host, stamp, tz }) {
+  const course = courseFor(a.title, a.topic);
+  const day = localDate(tz, a.due);
+  return [
+    `UID:event-${a.id}@${host}`,
+    `DTSTAMP:${stamp}`,
+    ...(a.allDay ? [`DTSTART;VALUE=DATE:${dateValue(day)}`, `DTEND;VALUE=DATE:${dateValue(nextDay(day))}`] : [`DTSTART:${utcStamp(a.due)}`]),
+    `SUMMARY:${icsText(withCourse(course, a.title))}`,
+    `DESCRIPTION:${icsText([a.topic ? `Announced in ${a.topic}` : "Announced in your class group", a.link].filter(Boolean).join("\n"))}`,
+    ...(a.link ? [`URL:${a.link}`] : []),
+    "CATEGORIES:Announcement",
+  ];
+}
+
 function entryEvent(e, uid, { host, stamp, tz }) {
   const course = courseById(e.course);
   let when;
@@ -103,11 +117,14 @@ function entryEvent(e, uid, { host, stamp, tz }) {
   ];
 }
 
-// The feed for the app's data (see appDataForUser): deadlines and the
-// student's dated rows.
-export function calendarFeed({ deadlines = [], personal = [] }, { host, tz, now = Date.now() }) {
+// The feed for the app's data (see appDataForUser): deadlines, announcements
+// and the student's dated rows.
+export function calendarFeed({ deadlines = [], announcements = [], personal = [] }, { host, tz, now = Date.now() }) {
   const stamp = utcStamp(now);
-  const events = deadlines.map((d) => deadlineEvent(d, { host, stamp }));
+  const events = [
+    ...deadlines.map((d) => deadlineEvent(d, { host, stamp })),
+    ...announcements.map((a) => announcementEvent(a, { host, stamp, tz })),
+  ];
   const seen = new Map();
   for (const e of personal) {
     if (!e.due) continue; // a weekday without a date can't go in a calendar

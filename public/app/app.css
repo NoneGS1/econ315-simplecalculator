@@ -299,6 +299,11 @@ button { font: inherit; color: inherit; }
 .due.near { color: var(--g-c); background: color-mix(in srgb, var(--g-c) 15%, transparent); }
 .due.soon { color: var(--g-f); background: color-mix(in srgb, var(--g-f) 14%, transparent); }
 .due.near small, .due.soon small { color: inherit; opacity: .8; }
+/* An announcement: its date, not a countdown. */
+.due.ann { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.due.ann b { font-size: 17px; line-height: 1.05; }
+.due.ann small { color: inherit; opacity: .8; text-transform: uppercase; letter-spacing: .03em; }
+.due.ann.on b { font-size: 15px; }
 .list.deadlines { --inset: 80px; }
 .tag { color: var(--text); font-weight: 500; opacity: .75; }
 .empty-state { text-align: center; padding: 30px 20px 26px; }

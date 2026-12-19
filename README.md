@@ -11,10 +11,10 @@ A Telegram helper bot for the Economics & Data Science, Class of 2028 group chat
   - score inputs and an expected final (a box and a slider);
   - the predicted grade on the university scale;
   - the final needed for every letter grade (tap one to try it);
-  - the course's upcoming deadlines, your exam room and time for it, and its materials.
+  - the course's upcoming deadlines and announcements, your exam room and time for it, and its materials.
 
   The **Finals planner**, also on the Grades tab, asks for the GPA you want and finds the final exam scores that get it: the grade to aim for in each course and the lowest final that gives it, keeping the hardest final as low as it can. One tap uses those scores as your expected finals. If the GPA is out of reach, it says the highest GPA you can still get.
-- **Deadlines**: at the top, **Just for you**: your own rows from the sheets linked in your class groups (see [Exam rooms](#exam-rooms)), such as each exam's time and room. Below that, upcoming deadlines from the class groups, grouped into Today, Tomorrow, Next 7 days and Later. Each one is labelled with its course or topic. Tap one to open its topic in the group. The tab icon shows how many deadlines and exams are within 3 days. **Add to your calendar** at the bottom puts the deadlines and your exams in Google Calendar, Apple Calendar or any other calendar app (see [Calendar feed](#calendar-feed)).
+- **Deadlines**: at the top, **Just for you**: your own rows from the sheets linked in your class groups (see [Exam rooms](#exam-rooms)), such as each exam's time and room. Below that, **Announcements** from the class groups (make-up classes, guest lectures, days off…), each with its date instead of a countdown, and "On now" for up to 2 hours after it starts. Then upcoming deadlines from the class groups, grouped into Today, Tomorrow, Next 7 days and Later. Each one is labelled with its course or topic. Tap one to open its topic in the group. The tab icon shows how many deadlines and exams are within 3 days (announcements don't count). **Add to your calendar** at the bottom puts the deadlines, announcements and your exams in Google Calendar, Apple Calendar or any other calendar app (see [Calendar feed](#calendar-feed)).
 - **Materials**: each course's Drive folder, syllabus post and the professors' links, in a card per course. Tap a course to open or close it; the app remembers which ones you left open.
 - **Hero**: grades, attendance and GPA from Hero, the university's learning platform, for those who connect it (see [Hero tab](#hero-tab)).
 
@@ -122,6 +122,8 @@ If an ephemeral reply isn't possible, the bot doesn't post marks in the group. I
 
 **Deadlines.** Group admins add them with `/deadline 05.12 23:59 Game Theory HW3`, inside the topic where reminders should go. The bot announces the deadline, then reminds that topic 3 days, 1 day and 3 hours before. The announcement and each reminder have a button that opens the app's Deadlines tab. Anyone can see the list privately with `/deadlines`. Admins can remove one with `/deadline_delete <id>`. Times use `TIMEZONE` in `wrangler.toml` (Asia/Tashkent).
 
+**Announcements.** For things that aren't due, such as a make-up class or a guest lecture, admins use `/announce 20.12 14:00 Make-up class for Game Theory, room 204` (or `/event`) in the topic it's about. Without a time (`/announce 22.12 No classes`) it's for the whole day. The bot posts it in the topic with a button to the app, and it shows in the app's Deadlines tab, on its course's page and in the calendar feed. There are no reminders. `/deadlines` lists announcements apart from deadlines, and `/deadline_delete <id>` (or `/announce_delete`) removes one.
+
 The list shows each deadline's topic. The bot learns a topic's name when `/deadline` is used in it, and when a topic is created or renamed.
 
 **`/pin_app`** (admins) posts the app's buttons in the current topic and pins them: Open app, Deadlines and Materials, plus the course itself in a course's topic. Telegram has no menu button for bots in groups, so this is the quickest way in from the group. It needs the "Pin messages" admin right.
@@ -149,7 +151,7 @@ The list shows each deadline's topic. The bot learns a topic's name when `/deadl
 
 4. Open `https://econ315-score-bot.<your-subdomain>.workers.dev/setup` once. This:
    - registers the Telegram webhook;
-   - registers the `/app` and `/help` commands (admins also see `/deadline`, `/deadline_delete`, `/pin_app`, `/sheet`, `/sheets` and `/sheet_delete`);
+   - registers the `/app` and `/help` commands (admins also see `/deadline`, `/deadline_delete`, `/announce`, `/pin_app`, `/sheet`, `/sheets` and `/sheet_delete`);
    - adds an **App** menu button in private chats;
    - fills in the bot's description and short description, but only if they are empty, so texts written in @BotFather are kept.
 

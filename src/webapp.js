@@ -111,10 +111,13 @@ export async function appDataForUser(api, store, userId,
   const [personal, groups] = ids.length
     ? await Promise.all([sid !== null || group ? store.entriesFor(ids, sid, group, now) : [], store.groupsIn(ids)])
     : [[], []];
+  const ours = all.filter((d) => allowed.has(d.chat_id));
+  const item = (d) => ({ id: d.id, title: d.title, due: d.due, topic: d.topic ?? null, link: topicLink(d.chat_id, d.thread_id) });
   return {
-    deadlines: all
-      .filter((d) => allowed.has(d.chat_id))
-      .map((d) => ({ id: d.id, title: d.title, due: d.due, topic: d.topic ?? null, link: topicLink(d.chat_id, d.thread_id) })),
+    deadlines: ours.filter((d) => d.kind !== "event").map(item),
+    // Make-up classes, guest lectures…: shown, never reminded. allDay: no time
+    // was given (due is 23:59 that day).
+    announcements: ours.filter((d) => d.kind === "event").map((d) => ({ ...item(d), allDay: !!d.all_day })),
     personal: personal.map((e) => personalEntry(e, now)),
     groups,
     sheets: mine.map((s) => ({

@@ -400,6 +400,22 @@ function deadlineRow(d, tz, { timeOnly = false, tag = true } = {}) {
       ${chevron}</a>`;
 }
 
+// An announcement (a make-up class, a guest lecture…): its date instead of a
+// countdown, as nothing is due. Tapping it opens its topic, like a deadline.
+function announcementRow(a, tz, { tag = true } = {}) {
+  const course = tag ? courseFor(a.title, a.topic) : null;
+  const label = course ? `${course.emoji} ${course.short}` : tag && a.topic ? `# ${a.topic}` : "";
+  const on = !a.allDay && a.due <= Date.now();
+  const when = a.allDay ? `${dueText(tz, a.due).split(", ")[0]} · all day` : on ? "On now" : dueText(tz, a.due);
+  const tile = on ? "<b>Now</b><small>on</small>"
+    : `<b>${fmtIn(tz, { day: "numeric" }).format(a.due)}</b><small>${fmtIn(tz, { month: "short" }).format(a.due)}</small>`;
+  return `<a class="row" href="${esc(a.link)}" data-link>
+      <div class="due ann${on ? " on" : ""}">${tile}</div>
+      <div class="body"><div class="t">${esc(a.title)}</div>
+        <div class="s">${label ? `<span class="tag">${esc(label)}</span> · ` : ""}<span class="nw">${when}</span></div></div>
+      ${chevron}</a>`;
+}
+
 // Today, Tomorrow, Next 7 days, Later (dates in the group's time zone).
 function groupDeadlines(list, tz, now = Date.now()) {
   const today = dayKey(tz, now), tomorrow = dayKey(tz, now + DAY);
@@ -2357,13 +2373,19 @@ function renderDeadlines() {
     $("#dl-sub").textContent = `From your class groups · ${tzName(r.tz)} time`;
     const me = meSection(r);
     $("#me").innerHTML = me;
+    // Announcements first: there are few, and they go once they've happened.
+    const ann = r.announcements ?? [];
+    const annList = ann.length
+      ? `<h2 class="section-head">Announcements<span class="aside">${ann.length}</span></h2>
+        <section class="card list deadlines">${ann.map((a) => announcementRow(a, r.tz)).join("")}</section>`
+      : "";
     if (!r.deadlines.length) {
-      body.innerHTML = me
-        ? '<h2 class="section-head">Class deadlines</h2><p class="note flat">No upcoming deadlines. 🎉 Admins add them with /deadline in the group.</p>'
+      body.innerHTML = me || ann.length
+        ? `${annList}<h2 class="section-head">Class deadlines</h2><p class="note flat">No upcoming deadlines. 🎉 Admins add them with /deadline in the group.</p>`
         : emptyState("🎉", "No upcoming deadlines", "Admins add them with /deadline in the group.");
       return;
     }
-    body.innerHTML = groupDeadlines(r.deadlines, r.tz).map(([label, items]) => `
+    body.innerHTML = annList + groupDeadlines(r.deadlines, r.tz).map(([label, items]) => `
       <h2 class="section-head">${label}<span class="aside">${items.length}</span></h2>
       <section class="card list deadlines">${items.map((d) => deadlineRow(d, r.tz, { timeOnly: label === "Today" || label === "Tomorrow" })).join("")}</section>`)
       .join("") + '<p class="note">Tap a deadline to open its topic in the group. The bot reminds that topic 3 days, 1 day and 3 hours before.</p>';
@@ -2885,6 +2907,8 @@ function renderCourse(c) {
         .map((e) => ({ due: e.due ?? Infinity, row: entryRow(e, r.tz, { inCourse: true }) })),
       ...(r.deadlines ?? []).filter((d) => courseFor(d.title, d.topic) === c)
         .map((d) => ({ due: d.due, row: deadlineRow(d, r.tz, { tag: false }) })),
+      ...(r.announcements ?? []).filter((a) => courseFor(a.title, a.topic) === c)
+        .map((a) => ({ due: a.due, row: announcementRow(a, r.tz, { tag: false }) })),
     ].sort((a, b) => a.due - b.due).slice(0, 4);
     if (!mine.length) return;
     $("#course-deadlines").innerHTML = `<h2 class="section-head">Upcoming</h2>

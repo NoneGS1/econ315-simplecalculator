@@ -21,7 +21,8 @@ function sqlite() {
 
 test("parsing deadlines in the group's time zone", () => {
   assert.deepEqual(parseDeadline("05.12 18:00 Game Theory HW3", TZ, NOW),
-    { due: Date.parse("2026-12-05T13:00:00Z"), title: "Game Theory HW3" });
+    { due: Date.parse("2026-12-05T13:00:00Z"), title: "Game Theory HW3", timed: true });
+  assert.equal(parseDeadline("2026-12-05 Exam", TZ, NOW).timed, false);
   assert.equal(parseDeadline("2026-12-05 Exam", TZ, NOW).due, Date.parse("2026-12-05T18:59:00Z")); // 23:59 default
   assert.equal(parseDeadline("05/12/26 9:30 X", TZ, NOW).due, Date.parse("2026-12-05T04:30:00Z"));
   assert.equal(parseDeadline("10.01 Spring kickoff", TZ, NOW).due, Date.parse("2027-01-10T18:59:00Z")); // next year
@@ -214,4 +215,75 @@ test("/app in a course's topic offers that course; /start and private /deadlines
   assert.equal(calls.at(-1)[1].reply_markup.inline_keyboard[0][0].web_app.url, "https://x/app/");
   await handleUpdate(api, "Econ315Bot", { message: { ...dm, text: "/deadlines" } }, { appUrl: "https://x/app/" });
   assert.equal(calls.at(-1)[1].reply_markup.inline_keyboard[0][0].web_app.url, "https://x/app/?page=deadlines");
+});
+
+test("announcements: listed, never reminded, shown until 2 hours after they start", () => {
+  const s = new DeadlineStore(sqlite());
+  s.add({ chatId: -1, title: "HW", due: NOW + 4 * D, now: NOW });
+  s.add({ chatId: -1, title: "Make-up class", due: NOW + 2 * D, now: NOW, kind: "event" });
+  s.add({ chatId: -1, title: "Holiday", due: NOW + 3 * D, now: NOW, kind: "event", allDay: true });
+  const list = s.upcoming(-1, NOW);
+  assert.deepEqual(list.map((d) => [d.title, d.kind, d.all_day]), [
+    ["Make-up class", "event", 0], ["Holiday", "event", 1], ["HW", "deadline", 0]]);
+  // Only the deadline is reminded, all the way through.
+  const sent = [];
+  for (let t = NOW; t < NOW + 5 * D; t += H) sent.push(...s.takeDue(t).map((r) => r.title));
+  assert.deepEqual(sent, ["HW", "HW", "HW"]);
+  // Still shown while the class is on; the all-day one until its day ends.
+  assert.deepEqual(s.allUpcoming(NOW + 2 * D + H).map((d) => d.title), ["Make-up class", "Holiday", "HW"]);
+  assert.deepEqual(s.allUpcoming(NOW + 2 * D + 3 * H).map((d) => d.title), ["Holiday", "HW"]);
+  assert.deepEqual(s.allUpcoming(NOW + 3 * D + 60e3).map((d) => d.title), ["HW"]);
+});
+
+test("an older deadlines table gets the announcement columns", () => {
+  const sql = sqlite();
+  sql.exec(`CREATE TABLE deadlines (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, thread_id INTEGER,
+    title TEXT NOT NULL, due INTEGER NOT NULL, stage INTEGER NOT NULL DEFAULT 0, created_by INTEGER)`);
+  sql.exec("INSERT INTO deadlines (chat_id, title, due) VALUES (-1, 'Old HW', ?)", NOW + D);
+  const s = new DeadlineStore(sql);
+  new DeadlineStore(sql); // and again, on the next start
+  assert.deepEqual(s.upcoming(-1, NOW).map((d) => [d.title, d.kind, d.all_day]), [["Old HW", "deadline", 0]]);
+});
+
+test("/announce: admins post it in the topic; /deadlines lists it apart; it can be removed", async () => {
+  const store = new DeadlineStore(sqlite());
+  const opts = { store, tz: TZ, now: NOW };
+  const { api, calls } = fakeApi();
+  await handleUpdate(api, "Econ315Bot", { message: forumMsg("/announce 05.12 14:00 Make-up class for Game Theory, room 204") }, opts);
+  const [, post] = calls.at(-1);
+  assert.equal(post.message_thread_id, 77);
+  assert.equal(post.ephemeral_message_parameters, undefined); // public
+  assert.match(post.text, /^📣 <b>Announcement<\/b>\n<b>Make-up class for Game Theory, room 204<\/b>\n🗓 Sat 5 Dec, 14:00 \(Tashkent time\)/);
+  assert.doesNotMatch(post.text, /remind/i);
+  await handleUpdate(api, "Econ315Bot", { message: forumMsg("/event 2026-12-07 No classes") }, opts);
+  assert.match(calls.at(-1)[1].text, /🗓 Mon 7 Dec · all day/);
+  await handleUpdate(api, "Econ315Bot", { message: forumMsg("/deadline 06.12 HW") }, opts);
+  const all = store.upcoming(-100, NOW);
+  assert.deepEqual(all.map((d) => [d.title, d.kind, d.all_day]), [
+    ["Make-up class for Game Theory, room 204", "event", 0], ["HW", "deadline", 0], ["No classes", "event", 1]]);
+
+  await handleUpdate(api, "Econ315Bot", { message: forumMsg("/deadlines", { ephemeral_message_id: 3 }) }, opts);
+  const list = calls.at(-1)[1].text;
+  assert.match(list, /Upcoming deadlines[\s\S]*HW[\s\S]*📣 <b>Announcements<\/b>[\s\S]*Make-up class[\s\S]*Mon 7 Dec · all day/);
+
+  await handleUpdate(api, "Econ315Bot", { message: forumMsg(`/announce_delete ${all[0].id}`, { ephemeral_message_id: 4 }) }, opts);
+  assert.match(calls.at(-1)[1].text, /Removed: <b>Make-up class/);
+  assert.equal(store.upcoming(-100, NOW).length, 2);
+});
+
+test("/announce: admins only, a usage hint, and not in private chats", async () => {
+  const store = new DeadlineStore(sqlite());
+  const opts = { store, tz: TZ, now: NOW };
+  const member = fakeApi("member");
+  await handleUpdate(member.api, "Econ315Bot", { message: forumMsg("/announce 05.12 Class") }, opts);
+  assert.match(member.calls.find(([m]) => m === "sendMessage")[1].text, /Only group admins can post announcements/);
+  const admin = fakeApi();
+  await handleUpdate(admin.api, "Econ315Bot", { message: forumMsg("/announce tomorrow class", { ephemeral_message_id: 3 }) }, opts);
+  assert.match(admin.calls.at(-1)[1].text, /Usage: \/announce date \[time\] text/);
+  await handleUpdate(admin.api, "Econ315Bot", { message: forumMsg("/announce 05.12", { ephemeral_message_id: 3 }) }, opts);
+  assert.match(admin.calls.at(-1)[1].text, /Add the text after the date/);
+  const dm = fakeApi();
+  await handleUpdate(dm.api, "Econ315Bot", { message: { message_id: 1, chat: { id: 42, type: "private" }, from: { id: 42 }, text: "/announce 05.12 X" } }, opts);
+  assert.match(dm.calls.at(-1)[1].text, /Post announcements in the group/);
+  assert.equal(store.upcoming(-100, NOW).length, 0);
 });

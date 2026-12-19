@@ -54,3 +54,21 @@ test("feed: deadlines and exam rows", () => {
   const uids = lines.filter((l) => l.startsWith("UID:"));
   assert.equal(new Set(uids).size, uids.length);
 });
+
+test("feed: announcements, timed and all day", () => {
+  const ics = calendarFeed({
+    announcements: [
+      { id: 3, title: "Make-up class, room 204", due: Date.parse("2026-12-20T09:00:00Z"), allDay: false, topic: "Game Theory", link: "https://t.me/c/1/2" },
+      { id: 4, title: "No classes", due: Date.parse("2026-12-22T18:59:00Z"), allDay: true, topic: null, link: "https://t.me/c/1" },
+    ],
+  }, { host: "example.com", tz: TZ, now: NOW });
+  const lines = ics.trim().split("\r\n");
+  assert.equal(lines.filter((l) => l === "BEGIN:VEVENT").length, 2);
+  assert.ok(lines.includes("UID:event-3@example.com"));
+  assert.ok(lines.includes("DTSTART:20261220T090000Z"));
+  assert.ok(lines.includes("SUMMARY:Game Theory · Make-up class\\, room 204"));
+  assert.ok(lines.includes("DTSTART;VALUE=DATE:20261222"));
+  assert.ok(lines.includes("DTEND;VALUE=DATE:20261223"));
+  assert.equal(lines.filter((l) => l === "CATEGORIES:Announcement").length, 2);
+  assert.ok(!lines.some((l) => l.startsWith("BEGIN:VALARM")));
+});
