@@ -17,6 +17,7 @@ Newest first. Each entry links to its pull request.
   - Where you typed something different, **Hero has different marks** shows what differs, and one tap uses Hero's. Nothing you typed changes without that tap.
 
 ### Fixed
+- **Management participation from Hero** ([#29](https://github.com/NoneGS1/econ315-simplecalculator/pull/29)): Management's marked lessons in Hero now fill its **Participation & activities** box in the Grades tab (their average, if there are several), like Programming 2's quizzes and Circular Economy's projects.
 - **Marks on lessons you missed** ([#28](https://github.com/NoneGS1/econ315-simplecalculator/pull/28)): when Hero has you as absent for a lesson but still gives it a mark (a group project handed in by your group, for example), the app now shows that mark, like Hero does. Before, it was left out, so a Circular Economy project could be missing from the Hero tab and the Grades tab.
 - **First Principles of NewUU is pass/fail** ([#25](https://github.com/NoneGS1/econ315-simplecalculator/pull/25)): it now shows P or F and doesn't count toward the GPA, like History of Uzbekistan.
 

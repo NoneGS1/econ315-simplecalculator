@@ -605,8 +605,15 @@ test("heroScores: the midterm, and the marked lessons as a course's quizzes or p
   assert.deepEqual(heroScores(course("ce"), { grades: grades(83), lessons: many }), [
     { key: "midterm", v: 83 }, ...[50, 51, 52, 53].map((v, i) => ({ key: "project", i, v })),
   ]);
+  // Management: its participation is one score, the average of the marked lessons.
+  assert.deepEqual(heroScores(course("mgt"), { grades: grades(64), lessons: [lesson("12-15", 80, "Lecture № 27"), lesson("11-04", 77, "Lecture № 15", "Mid Term Exam")] }), [
+    { key: "midterm", v: 64 }, { key: "participation", v: 80 },
+  ]);
+  assert.deepEqual(heroScores(course("mgt"), { grades: grades(64), lessons: [lesson("12-15", 80), lesson("12-01", 75), lesson("11-20", 91)] })[1],
+    { key: "participation", v: 82 });
+  assert.deepEqual(heroScores(course("mgt"), { grades: grades(64), lessons: [] }), [{ key: "midterm", v: 64 }]);
   // Other courses: only the midterm, whatever lessons are marked.
-  for (const id of ["gt", "mgt", "em"]) assert.deepEqual(heroScores(course(id), { grades: grades(64), lessons }), [{ key: "midterm", v: 64 }], id);
+  for (const id of ["gt", "em"]) assert.deepEqual(heroScores(course(id), { grades: grades(64), lessons }), [{ key: "midterm", v: 64 }], id);
   assert.deepEqual(heroScores(course("em"), { grades: grades(null), lessons: [lesson("10-01", 88)] }), []);
   assert.deepEqual(heroScores(course("gt"), null), []);
 });
