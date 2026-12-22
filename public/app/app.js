@@ -6,6 +6,7 @@
 // in their class groups.
 
 import { PASS, fmt } from "/calc.js";
+import { countdown, dayKey, daysUntil, timeLeft } from "/countdown.js";
 import { COURSES, GRADES, TERM, courseFor, courseTotal, finalNeeded, gpa, letterFor, planFinals } from "/courses.js";
 import {
   ATTENDANCE, HeroError, admissionOf, creditLookup, currentSemester, dataLayout, examNeeded, gpaMark, gpaOf, heroCredits,
@@ -368,7 +369,6 @@ function refreshData({ recheck = false } = {}) {
 
 const tzName = (tz) => tz.split("/").pop().replace(/_/g, " ");
 const fmtIn = (tz, opts) => new Intl.DateTimeFormat("en-GB", { timeZone: tz, ...opts });
-const dayKey = (tz, ms) => new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(ms);
 
 // "Today, 23:59", "Tomorrow, 18:00", "Fri, 23:59" within a week, else "Tue 5 Jan, 23:59".
 function dueText(tz, due, now = Date.now()) {
@@ -380,20 +380,13 @@ function dueText(tz, due, now = Date.now()) {
   return `${fmtIn(tz, { weekday: "short", day: "numeric", month: "short" }).format(due)}, ${time}`;
 }
 
-function timeLeft(due, now = Date.now()) {
-  const mins = Math.max(0, Math.round((due - now) / 6e4));
-  const d = Math.floor(mins / 1440), h = Math.floor((mins % 1440) / 60), m = mins % 60;
-  const text = d >= 3 ? `${d}d` : d ? `${d}d ${h}h` : h >= 3 ? `${h}h` : h ? `${h}h ${m}m` : `${m}m`;
-  return { text, urgency: mins < 1440 ? "soon" : mins < 3 * 1440 ? "near" : "" };
-}
-
 // One deadline: time left, title, course (or topic) and when it's due.
 // `timeOnly` drops the day, for lists already grouped under Today/Tomorrow.
 function deadlineRow(d, tz, { timeOnly = false, tag = true, editable = false } = {}) {
   const course = tag ? courseFor(d.title, d.topic) : null;
   const label = course ? `${course.emoji} ${course.short}` : tag && d.topic ? `# ${d.topic}` : "";
   const when = timeOnly ? dueText(tz, d.due).split(", ").pop() : dueText(tz, d.due);
-  const left = timeLeft(d.due);
+  const left = timeLeft(d.due, tz);
   return itemRow(d, tz, editable, `<div class="due ${left.urgency}"><b>${left.text}</b><small>left</small></div>
       <div class="body"><div class="t">${esc(d.title)}</div>
         <div class="s">${label ? `<span class="tag">${esc(label)}</span> · ` : ""}${when}</div></div>`);
@@ -503,11 +496,10 @@ document.addEventListener("click", (e) => {
 
 // Today, Tomorrow, Next 7 days, Later (dates in the group's time zone).
 function groupDeadlines(list, tz, now = Date.now()) {
-  const today = dayKey(tz, now), tomorrow = dayKey(tz, now + DAY);
   const groups = [["Today", []], ["Tomorrow", []], ["Next 7 days", []], ["Later", []]];
   for (const d of list) {
-    const key = dayKey(tz, d.due);
-    groups[key === today ? 0 : key === tomorrow ? 1 : d.due - now < 7 * DAY ? 2 : 3][1].push(d);
+    const days = daysUntil(d.due, tz, now);
+    groups[days <= 0 ? 0 : days === 1 ? 1 : days <= 7 ? 2 : 3][1].push(d);
   }
   return groups.filter(([, items]) => items.length);
 }
@@ -1554,7 +1546,7 @@ function attendanceCard(s) {
 
 // A lesson with a mark (or only a self-study or homework mark). For one of
 // our courses (`c`) this term, it says what the mark counts as in the Grades
-// tab, and group admins can tap it to change that for everyone.
+// tab, and group admins can tap it to change that for everyone in their group.
 function markRow(l, c = null, slot = null) {
   const fresh = hero.fresh.has(`l|${l.at}|${l.mark}`) || hero.fresh.has(`s|${l.at}|${l.selfStudy}`) || hero.fresh.has(`h|${l.at}|${l.homework}`);
   const [mark, kind] = l.mark !== null ? [l.mark, null] : l.selfStudy !== null ? [l.selfStudy, "Self-study"] : [l.homework, "Homework"];
@@ -1588,7 +1580,7 @@ function labelPicker(l, c, part, labelled) {
   const name = l.name ?? l.control ?? "this lesson";
   const chip = (value, text, on) => `<button class="plan-chip${on ? " on" : ""}" data-action="hero-label-set" data-part="${esc(value)}"${hero.labelBusy ? " disabled" : ""}>${esc(text)}</button>`;
   return `<div class="label-pick">
-      <p>What is “${esc(name)}” in ${esc(c.short)}? Everyone's app will count its marks this way.</p>
+      <p>What is “${esc(name)}” in ${esc(c.short)}? Its marks will count this way for everyone in your group.</p>
       <div class="label-chips">
         ${c.parts.map((p) => chip(p.key, p.label, labelled && part === p.key)).join("")}
         ${chip("none", "Not counted", labelled && part === null)}
@@ -1650,7 +1642,7 @@ function marksCard(s, c = null) {
     }
   }
   const hint = c && isAdmin && marked.some((l) => l.mark !== null)
-    ? '<p class="note">You\'re a group admin: tap a mark to say what it counts as. It changes for everyone in the class.</p>' : "";
+    ? '<p class="note">You\'re a group admin: tap a mark to say what it counts as. It changes for everyone in your group.</p>' : "";
   return `<h2 class="section-head">Marks${marked.length ? `<span class="aside">${pluralize(marked.length, "mark")}</span>` : ""}</h2>
     <section class="card list hlist">${marked.length ? rowsWithMore(marked.map((l) => markRow(l, c, slots.get(l) ?? null)), 5) : '<p class="hero-none">No marks in Hero yet.</p>'}</section>${hint}`;
 }
@@ -2132,7 +2124,7 @@ function entryRow(e, tz, { tag = false, inCourse = false, timeOnly = false } = {
   if (!e.due) tile = `<div class="due"><b>${esc((e.day ?? "").slice(0, 3)) || "–"}</b><small>${esc(e.start ?? "")}</small></div>`;
   else if (e.due <= Date.now()) tile = '<div class="due soon"><b>Now</b><small>started</small></div>';
   else {
-    const left = timeLeft(e.due);
+    const left = timeLeft(e.due, tz);
     tile = `<div class="due ${left.urgency}"><b>${left.text}</b><small>left</small></div>`;
   }
   // The time range stays on one line: "Tomorrow, 09:45–11:45".
@@ -2769,14 +2761,6 @@ function examsOf(r, now = Date.now()) {
     ...(r.deadlines ?? []).filter((d) => EXAM_RE.test(d.title) && !NOT_EXAM_RE.test(d.title))
       .map((d) => ({ course: courseFor(d.title, d.topic), due: d.due, title: d.title, room: null, seat: null })),
   ].filter((x) => x.course && x.due > now - 2 * 3600e3).sort((a, b) => a.due - b.due);
-}
-// "12 days", "tomorrow", "today", "now", by calendar days in the group's time zone.
-function countdown(due, tz, now = Date.now()) {
-  if (due <= now) return { big: "Now", small: "started" };
-  const days = Math.round((Date.parse(dayKey(tz, due)) - Date.parse(dayKey(tz, now))) / DAY);
-  if (days === 0) return { big: "Today", small: "" };
-  if (days === 1) return { big: "Tomorrow", small: "" };
-  return { big: String(days), small: "days" };
 }
 const examWhere = (x) => [x.room ? `Room ${x.room}` : "", x.seat ? `seat ${x.seat}` : ""].filter(Boolean).join(", ");
 function examCountdown(x, tz) {

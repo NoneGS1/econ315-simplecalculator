@@ -5,6 +5,7 @@
 import { InputError } from "../public/calc.js";
 import { newToken } from "./calendar.js";
 import { hashText, readSheet } from "./sheets.js";
+import { DEFAULT_TZ, dueIn, zonedParts, zonedToUtc } from "./time.js";
 
 // A sheet is downloaded again at most this often, however many people tap Recheck.
 export const RECHECK_GAP = 2 * 60e3;
@@ -15,19 +16,20 @@ export const NOTICE_GAP = 2 * 3600e3;
 const SHOW_AFTER_START = 3 * 3600e3;
 const MAX_ENTRIES = 8000;
 
-// Reminders go out this long before the deadline, in this order.
-export const REMINDER_OFFSETS = [
-  { ms: 3 * 24 * 3600e3, label: "in 3 days" },
-  { ms: 24 * 3600e3, label: "tomorrow" },
-  { ms: 3 * 3600e3, label: "in 3 hours" },
-];
-
-// Index of the next reminder that has not yet become due at `now`.
-export function nextStage(due, now) {
-  let stage = 0;
-  while (stage < REMINDER_OFFSETS.length && due - REMINDER_OFFSETS[stage].ms <= now) stage++;
-  return stage;
+// When a deadline's reminders go out: 3 days before, the day before, and 3
+// hours before. The first two go out at the deadline's own time of day, but by
+// 20:00: most deadlines are at 23:59, and the first run after that is past
+// midnight, when "tomorrow" is already today.
+const REMINDERS = 3;
+const REMIND_BY = 20; // o'clock
+export function reminderTimes(due, tz) {
+  const { y, mo, d, h, mi } = zonedParts(tz, due);
+  const daysBefore = (n) => (h < REMIND_BY ? zonedToUtc(tz, y, mo, d - n, h, mi) : zonedToUtc(tz, y, mo, d - n, REMIND_BY, 0));
+  return [daysBefore(3), daysBefore(1), due - 3 * 3600e3];
 }
+
+// How many of a deadline's reminders have come due at `now`.
+export const nextStage = (due, now, tz) => reminderTimes(due, tz).filter((t) => t <= now).length;
 
 // An announcement with a time stays in the app this long after it starts (a
 // make-up class that is on right now still shows).
@@ -93,8 +95,10 @@ const sheetSummary = (s, read) => ({
 });
 
 export class DeadlineStore {
-  constructor(sql) {
+  // tz: the group's time zone, for when reminders go out.
+  constructor(sql, tz = DEFAULT_TZ) {
     this.sql = sql;
+    this.tz = tz;
     this.rows(`CREATE TABLE IF NOT EXISTS deadlines (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       chat_id INTEGER NOT NULL,
@@ -169,15 +173,32 @@ export class DeadlineStore {
     this.rows("CREATE INDEX IF NOT EXISTS entries_by_group ON entries (grp)");
     // Small settings, e.g. which version of the command menu Telegram has.
     this.rows("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)");
-    // What marked lessons in Hero count as (see markParts).
-    this.rows(`CREATE TABLE IF NOT EXISTS mark_parts (
+    // What marked lessons in Hero count as (see markParts), for each group.
+    this.rows(`CREATE TABLE IF NOT EXISTS group_mark_parts (
+      chat_id INTEGER NOT NULL,
       course TEXT NOT NULL,
       lesson TEXT NOT NULL,
       part TEXT NOT NULL,
       set_by INTEGER,
       set_at INTEGER,
-      PRIMARY KEY (course, lesson)
+      PRIMARY KEY (chat_id, course, lesson)
     )`);
+    // They used to be kept once, for every group (the mark_parts table). The
+    // groups the bot is in get a copy each, one time only.
+    if (!this.getMeta("mark_parts_by_group")) {
+      try {
+        for (const chatId of this.knownChats()) {
+          this.rows(
+            `INSERT OR IGNORE INTO group_mark_parts (chat_id, course, lesson, part, set_by, set_at)
+             SELECT ?, course, lesson, part, set_by, set_at FROM mark_parts`,
+            chatId,
+          );
+        }
+      } catch {
+        // a new database, without that table
+      }
+      this.setMeta("mark_parts_by_group", "1");
+    }
     // Calendar feeds (/cal/<token>.ics), one per Telegram user who asked for
     // one in the app, with the student ID or group the app last sent, so the
     // feed can include their exams.
@@ -191,21 +212,29 @@ export class DeadlineStore {
     )`);
   }
 
-  // What a course's marked lessons in Hero count as, set by group admins in
-  // the app: { course, lesson, part }. `lesson` is the lesson's name in
-  // lower case ("lecture № 27"); `part` a part key of the course, or "none".
-  markParts() {
-    return this.rows("SELECT course, lesson, part FROM mark_parts ORDER BY course, lesson");
+  // What a course's marked lessons in Hero count as for the members of these
+  // groups, set by the groups' admins in the app: { course, lesson, part }.
+  // `lesson` is the lesson's name in lower case ("lecture № 27"); `part` a part
+  // key of the course, or "none". Where two groups differ, the latest counts.
+  markParts(chatIds) {
+    const ids = chatIds.slice(0, 50);
+    if (!ids.length) return [];
+    return this.rows(
+      `SELECT course, lesson, part, MAX(set_at) AS set_at FROM group_mark_parts
+       WHERE chat_id IN (${ids.map(() => "?").join(",")}) GROUP BY course, lesson ORDER BY course, lesson`,
+      ...ids,
+    ).filter((r) => r.part !== "auto").map(({ course, lesson, part }) => ({ course, lesson, part }));
   }
 
-  // `part` null puts the lesson back to the course's usual part.
-  setMarkPart(course, lesson, part, userId = null, now = Date.now()) {
-    if (part === null) this.rows("DELETE FROM mark_parts WHERE course = ? AND lesson = ?", course, lesson);
-    else {
-      this.rows("INSERT OR REPLACE INTO mark_parts (course, lesson, part, set_by, set_at) VALUES (?, ?, ?, ?, ?)",
-        course, lesson, part, userId, now);
+  // Sets it in these groups. `part` null puts the lesson back to the course's
+  // usual part (kept as "auto", so it also replaces another group's choice).
+  setMarkPart(chatIds, course, lesson, part, userId = null, now = Date.now()) {
+    for (const chatId of chatIds) {
+      this.rows(
+        "INSERT OR REPLACE INTO group_mark_parts (chat_id, course, lesson, part, set_by, set_at) VALUES (?, ?, ?, ?, ?, ?)",
+        chatId, course, lesson, part ?? "auto", userId, now,
+      );
     }
-    return this.markParts();
   }
 
   // The user's calendar token: the one they have, or a new one (with `reset`,
@@ -264,7 +293,7 @@ export class DeadlineStore {
     // Reminders whose time has already passed are skipped, not sent at once.
     const [row] = this.rows(
       "INSERT INTO deadlines (chat_id, thread_id, title, due, stage, created_by, kind, all_day) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
-      chatId, threadId, title, due, event ? REMINDER_OFFSETS.length : nextStage(due, now), createdBy,
+      chatId, threadId, title, due, event ? REMINDERS : nextStage(due, now, this.tz), createdBy,
       event ? "event" : "deadline", event && allDay ? 1 : 0,
     );
     return row.id;
@@ -279,13 +308,16 @@ export class DeadlineStore {
     );
   }
 
-  upcoming(chatId, now = Date.now()) {
-    return this.rows(`${WITH_TOPIC} WHERE d.chat_id = ? AND ${UPCOMING} ORDER BY d.due`, chatId, now - EVENT_SHOWS, now);
+  // One group's upcoming deadlines (a limit of -1 is no limit).
+  upcoming(chatId, now = Date.now(), limit = -1) {
+    return this.rows(`${WITH_TOPIC} WHERE d.chat_id = ? AND ${UPCOMING} ORDER BY d.due LIMIT ?`,
+      chatId, now - EVENT_SHOWS, now, limit);
   }
 
-  // Every group's upcoming deadlines (the mini app filters by membership).
-  allUpcoming(now = Date.now(), limit = 100) {
-    return this.rows(`${WITH_TOPIC} WHERE ${UPCOMING} ORDER BY d.due LIMIT ?`, now - EVENT_SHOWS, now, limit);
+  // Several groups' upcoming deadlines, soonest first. The limit is for each
+  // group, so a very long list in one can't push out another's.
+  upcomingIn(chatIds, now = Date.now(), limit = 100) {
+    return chatIds.flatMap((id) => this.upcoming(id, now, limit)).sort((a, b) => a.due - b.due || a.id - b.id);
   }
 
   // One deadline or announcement, with its topic's name.
@@ -304,7 +336,7 @@ export class DeadlineStore {
     if (!row) return null;
     const event = row.kind === "event";
     this.rows("UPDATE deadlines SET title = ?, due = ?, all_day = ?, stage = ? WHERE id = ?",
-      title, due, event && allDay ? 1 : 0, event ? row.stage : nextStage(due, now), id);
+      title, due, event && allDay ? 1 : 0, event ? row.stage : nextStage(due, now, this.tz), id);
     return this.item(id);
   }
 
@@ -313,20 +345,29 @@ export class DeadlineStore {
   }
 
   // Reminders to send now. Each deadline gets at most one (the latest due
-  // stage) per run, and is marked so it is never sent twice.
+  // stage) per run, and is marked so it is never sent twice. One that couldn't
+  // be sent goes back with remindAgain.
   takeDue(now = Date.now()) {
     const out = [];
-    const open = this.rows("SELECT * FROM deadlines WHERE kind = 'deadline' AND due > ? AND stage < ?", now, REMINDER_OFFSETS.length);
+    const open = this.rows("SELECT * FROM deadlines WHERE kind = 'deadline' AND due > ? AND stage < ?", now, REMINDERS);
     for (const d of open) {
-      const stage = nextStage(d.due, now);
+      const stage = nextStage(d.due, now, this.tz);
       if (stage > d.stage) {
         this.rows("UPDATE deadlines SET stage = ? WHERE id = ?", stage, d.id);
-        out.push({ ...d, label: REMINDER_OFFSETS[stage - 1].label });
+        out.push({ ...d, label: dueIn(this.tz, d.due, now) });
       }
     }
     // Forget deadlines that ended more than a week ago.
     this.rows("DELETE FROM deadlines WHERE due < ?", now - 7 * 24 * 3600e3);
     return out;
+  }
+
+  // Puts back reminders (as takeDue gave them) that couldn't be sent. The next
+  // run tries them again, until the deadline has passed.
+  remindAgain(reminders) {
+    for (const { id, stage } of reminders) {
+      this.rows("UPDATE deadlines SET stage = ? WHERE id = ? AND stage > ?", stage, id, stage);
+    }
   }
 
   // ---- sheets ----

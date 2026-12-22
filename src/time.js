@@ -1,6 +1,9 @@
 // Dates in the group's time zone (TIMEZONE in wrangler.toml, Asia/Tashkent by default).
 
 import { InputError } from "../public/calc.js";
+import { daysUntil } from "../public/countdown.js";
+
+export const DEFAULT_TZ = "Asia/Tashkent";
 
 // Intl.DateTimeFormat objects are slow to create, so each one is made once.
 const formatters = new Map();
@@ -28,12 +31,10 @@ export function zonedToUtc(tz, y, mo, d, h, mi) {
   return guess - offsetMs(tz, first);
 }
 
-function zonedParts(tz, ms) {
-  const p = Object.fromEntries(
-    formatter("en-US", { timeZone: tz, year: "numeric", month: "numeric", day: "numeric" })
-      .formatToParts(new Date(ms)).map((x) => [x.type, x.value]),
-  );
-  return { y: +p.year, mo: +p.month, d: +p.day };
+// UTC milliseconds -> local wall-clock time in `tz`.
+export function zonedParts(tz, ms) {
+  const t = new Date(ms + offsetMs(tz, ms));
+  return { y: t.getUTCFullYear(), mo: t.getUTCMonth() + 1, d: t.getUTCDate(), h: t.getUTCHours(), mi: t.getUTCMinutes() };
 }
 
 const DATE_RE = /^(?:(\d{4})-(\d{1,2})-(\d{1,2})|(\d{1,2})[./](\d{1,2})(?:[./](\d{2,4}))?)$/;
@@ -102,4 +103,16 @@ export function timeLeft(ms, now = Date.now()) {
   if (d) return `${d}d ${h}h left`;
   if (h) return `${h}h ${m}m left`;
   return `${m}m left`;
+}
+
+// When a deadline is, as its reminder says it: "in 3 days", "tomorrow" or
+// "today" by the calendar, and in the last 3 hours "in 2 hours" or "in 40
+// minutes".
+export function dueIn(tz, due, now = Date.now()) {
+  const min = Math.max(1, Math.round((due - now) / 60000));
+  const count = (n, unit) => `in ${n} ${unit}${n === 1 ? "" : "s"}`;
+  if (min < 60) return count(min, "minute");
+  if (min <= 180) return count(Math.round(min / 60), "hour");
+  const days = daysUntil(due, tz, now);
+  return days === 0 ? "today" : days === 1 ? "tomorrow" : count(days, "day");
 }
