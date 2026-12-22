@@ -399,6 +399,15 @@ export function holdEarlyFinal(g, open) {
   return { ...g, final: null, passed: null, early: g.final };
 }
 
+// How close a course is to its absence limit: "ok", "warn" (2 or fewer left),
+// "bad" (none left), or "none" when Hero gives no limit.
+export const absenceLevel = (left) => (left === null ? "none" : left <= 0 ? "bad" : left <= 2 ? "warn" : "ok");
+
+// Whether to warn about a course's absences: few or none left, while its
+// semester is going on (`open`) and it has no final grade yet.
+export const absenceWarning = (s, open) =>
+  open && holdEarlyFinal(s.grades, open).final === null && ["warn", "bad"].includes(absenceLevel(s.left));
+
 // The admission rating to work from: Hero's, or until Hero sets it, the
 // average of the period ratings so far (estimated: true). Null when there's
 // neither, or the semester doesn't use ratings.

@@ -84,6 +84,7 @@ button { font: inherit; color: inherit; }
   text-align: center; margin: 20px 16px 4px; }
 .foot .ic { width: 14px; height: 14px; }
 .note { color: var(--hint); font-size: 12.5px; margin: 7px 16px 0; }
+.note:empty { display: none; }
 
 /* ---- rows (iOS-style list cells) ------------------------------------------ */
 .row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 54px; padding: 10px 14px 10px 16px;
@@ -150,7 +151,8 @@ button { font: inherit; color: inherit; }
 .ring b { position: absolute; inset: 0; display: grid; place-items: center; font-size: 19px; letter-spacing: -.02em; }
 .gpa .label { font-size: 17px; font-weight: 600; }
 .gpa .meta { color: var(--hint); font-size: 13.5px; margin-top: 2px; }
-.welcome { display: flex; gap: 14px; align-items: flex-start; }
+.welcome { display: flex; gap: 14px; align-items: flex-start; padding: 14px 16px; }
+.welcome + .row::before { content: ""; position: absolute; top: 0; right: 0; left: 0; border-top: .5px solid var(--sep); }
 .welcome .big-emoji { font-size: 34px; line-height: 1; }
 .welcome b { font-size: 16px; }
 .welcome p { margin: 3px 0 0; color: var(--hint); font-size: 14px; }
@@ -280,16 +282,9 @@ button { font: inherit; color: inherit; }
   font-size: 14px; background: var(--press); }
 .hint-line b { font-variant-numeric: tabular-nums; }
 
-/* final needed */
-.need .t { font-variant-numeric: tabular-nums; }
-.need .val { font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
-.need .val.muted { color: var(--hint); font-weight: 500; }
-.need .val.ok { color: var(--g-a); }
-.need.current { background: rgb(128 128 128 / .1); background: color-mix(in srgb, var(--g) 10%, transparent); }
-.need .you { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 6px; font-size: 11.5px; font-weight: 600;
-  color: var(--g); background: color-mix(in srgb, var(--g) 16%, transparent); vertical-align: 1px; }
-.need.locked .t, .need.locked .badge { opacity: .5; }
-.list.needs { --inset: 62px; }
+/* once the final grade is in: the scores and the prediction, folded away */
+.calc > summary { margin-top: 12px; }
+.calc[open] > summary { margin-bottom: 0; }
 
 /* ---- deadlines ------------------------------------------------------------ */
 .due { flex: none; display: grid; place-items: center; align-content: center; width: 52px; height: 44px; border-radius: 11px;
@@ -417,9 +412,8 @@ button { font: inherit; color: inherit; }
 .delta.up i { color: var(--g-a); }
 .delta.down i { color: var(--g-f); }
 
-.sem-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: -6px 4px 14px;
+.sem-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 16px 4px 14px;
   scroll-margin-top: 12px; }
-#hero-gpa:not(:empty) + .sem-row { margin-top: 22px; }
 .sem-gpa { flex: none; margin-right: 12px; color: var(--hint); font-size: 14px; white-space: nowrap; }
 .sem-gpa b { color: var(--text); font-weight: 700; font-variant-numeric: tabular-nums; }
 .sem-pick { -webkit-appearance: none; appearance: none; max-width: 100%; height: 34px; padding: 0 34px 0 14px; border: 0;
@@ -467,14 +461,21 @@ button { font: inherit; color: inherit; }
   font-variant-numeric: tabular-nums; background: rgb(128 128 128 / .14); background: color-mix(in srgb, var(--g) 13%, transparent); }
 .nchip span { font-size: 13px; font-weight: 700; color: var(--g); }
 .nchip b { font-size: 20px; font-weight: 700; letter-spacing: -.01em; }
+.nchip small { color: var(--hint); font-size: 11px; font-weight: 500; white-space: nowrap; }
+button.nchip { width: 100%; border: 0; color: inherit; cursor: pointer; user-select: none; -webkit-user-select: none; }
+button.nchip:active { opacity: .7; }
+button.nchip:disabled { cursor: default; opacity: 1; }
+.nchip[aria-current=true] { box-shadow: inset 0 0 0 2px var(--g); }
 .nchip.ok b { color: var(--g-a); }
 .nchip.off { background: var(--track); }
 .nchip.off span, .nchip.off b { color: var(--hint); opacity: .8; }
 .adm { margin: 0 2px 12px; font-size: 14px; font-weight: 600; }
-.hgrade .res-top + .link-btn, .hgrade .hero-none + .link-btn { display: block; margin-top: 12px; }
-.hgrade .link-btn + .link-btn { display: block; margin-top: 10px; }
 .adm.ok { color: var(--g-a); }
 .adm.bad { color: var(--g-f); }
+
+/* Hero's own numbers for one of our courses, in as few lines as they fit */
+.in-hero { display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--hint); }
+.in-hero b { margin-left: 3px; color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
 
 /* attendance and marks */
 .hlist { --inset: 66px; }

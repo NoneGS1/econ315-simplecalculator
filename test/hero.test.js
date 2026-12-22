@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  HERO_API, HeroError, admissionOf, columnsOf, creditLookup, currentSemester, dataLayout, examNeeded, finalFrom, gpaMark,
+  HERO_API, HeroError, absenceLevel, absenceWarning, admissionOf, columnsOf, creditLookup, currentSemester, dataLayout, examNeeded, finalFrom, gpaMark,
   gpaOf, gradePoints, heroCredits, isLabelled, lessonKey, lessonPart, overallWith, heroAttend, heroGradebook, heroLogin, heroProfile, heroScores, heroSemesters, heroSubjectInfo, holdEarlyFinal, isAttendanceQr, isPassFail, readAttendance, nameKey,
   passNeeded, passedOf, readCredits, readGradebook, readProfile, readSubjectInfo, semesterList, semesterOpen, termOf,
 } from "../public/hero.js";
@@ -449,6 +449,15 @@ test("holdEarlyFinal: while the semester is going on, a final grade counts once 
   // An early final grade isn't in the GPA; Hero's estimate counts instead.
   assert.equal(gpaMark(holdEarlyFinal(before, true)), null);
   assert.equal(gpaMark(holdEarlyFinal(before, true), true), 70);
+});
+
+test("absenceWarning: 2 or fewer absences left, until the semester ends or the final grade is in", () => {
+  assert.deepEqual([null, 8, 3, 2, 1, 0, -1].map(absenceLevel), ["none", "ok", "ok", "warn", "warn", "bad", "bad"]);
+  const warns = (left, g = {}, open = true) => absenceWarning({ left, grades: grades(g) }, open);
+  assert.deepEqual([null, 8, 3, 2, 1, 0, -1].map((left) => warns(left)), [false, false, false, true, true, true, true]);
+  assert.equal(warns(0, {}, false), false); // the semester is over
+  assert.equal(warns(0, { admission: 70, exam: 80, final: 74 }), false); // the course is
+  assert.equal(warns(0, { admission: 70, final: 42 }), true); // a final grade from before the exam doesn't count
 });
 
 test("gpaOf: credit-weighted, on the university's 4.5 scale", () => {

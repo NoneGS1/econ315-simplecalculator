@@ -9,7 +9,7 @@ import { PASS, fmt } from "/calc.js";
 import { countdown, dayKey, daysUntil, timeLeft } from "/countdown.js";
 import { COURSES, GRADES, TERM, courseFor, courseTotal, finalNeeded, gpa, letterFor, planFinals } from "/courses.js";
 import {
-  ATTENDANCE, HeroError, admissionOf, creditLookup, currentSemester, dataLayout, examNeeded, gpaMark, gpaOf, heroCredits,
+  ATTENDANCE, HeroError, absenceLevel, absenceWarning, admissionOf, creditLookup, currentSemester, dataLayout, examNeeded, gpaMark, gpaOf, heroCredits,
   heroAttend, heroGradebook, isLabelled, overallWith, lessonKey, lessonPart, heroLogin, heroProfile, heroScores, heroSemesters, heroSubjectInfo, holdEarlyFinal, isAttendanceQr, isPassFail, SCAN_STATUS, passNeeded, passedOf, semesterOpen,
   termOf,
 } from "/hero.js";
@@ -146,7 +146,7 @@ function restoreFromDevice() {
 // The newest save wins. Hero's login and marks are not in it: they stay on
 // each device. Syncing can be turned off, which removes the copy (see sync.js).
 const cloud = can("6.9") ? tg.CloudStorage ?? null : null;
-const sync = { on: !!cloud, ready: false, timer: null, pulledAt: 0 };
+const sync = { on: !!cloud, ready: false, read: null, timer: null, pulledAt: 0 }; // read: done once the copy was read
 
 const cloudCall = (method, ...args) => new Promise((resolve) => {
   const timeout = setTimeout(() => resolve(null), 6000);
@@ -238,6 +238,14 @@ const esc = (t) => String(t).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "
 const show = (v) => (v === null || v === undefined ? "" : v);
 const filled = (v) => v !== null && v !== undefined;
 const DAY = 864e5;
+// Fills a box, unless it already shows the same: open lists in it stay open,
+// and a tap on it isn't lost.
+const painted = new WeakMap();
+function put(box, html) {
+  if (!box || painted.get(box) === html) return;
+  painted.set(box, html);
+  box.innerHTML = html;
+}
 
 const ICONS = {
   cap: '<path d="M22 9 12 4 2 9l10 5 10-5Z"/><path d="M6 11.2V16c1.8 1.5 3.8 2.2 6 2.2s4.2-.7 6-2.2v-4.8"/><path d="M22 9v5.5"/>',
@@ -333,7 +341,7 @@ function takeShared(r) {
   isAdmin = !!r.admin;
   if (adoptMarkParts(r.markParts)) {
     if (!typingScores()) fillFromHero();
-    queueMicrotask(() => render({ animate: false }));
+    queueMicrotask(refreshPage);
   }
   return r;
 }
@@ -553,6 +561,7 @@ const savedHeroLogin = readJson(HERO_KEY);
 const hero = {
   login: savedHeroLogin?.token ? savedHeroLogin : null,
   email: savedHeroLogin?.email ?? "", // to fill in the form again after a logout
+  expired: !!savedHeroLogin?.expired, // Hero ended the login by itself (see heroAgain)
   cache: heroCache(readJson(HERO_CACHE_KEY)),
   pick: null, // the semester chosen on this visit (null: the current one)
   loading: new Set(), // "list", "history" and the ids of semesters being read
@@ -568,13 +577,14 @@ const hero = {
   scan: null, // the last QR scan: { busy } or { result, at } or { error }
   sim: null, // the GPA tried for this semester (undefined: the slider is open at its GPA so far)
   simData: null,
-  marksFor: null, // the Hero course page's { s, c } (c: one of our courses this term)
+  marksFor: null, // the marks on the page: { s, c } (c: one of our courses this term)
   labeling: null, // "<course>|<lesson key>": the mark an admin is labelling
   labelBusy: false,
   labelError: null,
   seen: isMap(readJson(HERO_SEEN_KEY)) ? readJson(HERO_SEEN_KEY) : {}, // see newMarks
-  freshFor: null, // the course page showing what's new (see renderHeroSubject)
+  freshFor: null, // the course page showing what's new (see newCard)
   fresh: new Set(),
+  freshList: [],
 };
 
 function saveHeroCache() {
@@ -627,16 +637,30 @@ function ourPrediction(s, g) {
   return { c, total, grade: letterFor(total), next: nextGrade(c, total) };
 }
 
-// The Grades tab's scores that Hero has for one of our courses (see
-// heroScores), from this term's gradebook on the phone: [{ key, i, v }].
-function heroScoresOf(c) {
-  if (!hero.login) return [];
+// One of our courses in Hero, from this term's gradebook on the phone:
+// { sem, book, s }. null when Hero isn't connected, wasn't read yet or doesn't
+// have the course.
+function heroCourse(c) {
+  if (!hero.login || !c) return null;
   for (const sem of hero.cache.semesters) {
-    if (!isOurTerm(sem)) continue;
-    const s = hero.cache.books[sem.id]?.subjects?.find((x) => x.course === c.id);
-    if (s) return heroScores(c, s, markLabels[c.id] ?? {});
+    const book = isOurTerm(sem) ? hero.cache.books[sem.id] : null;
+    const s = book?.subjects?.find((x) => x.course === c.id);
+    if (s) return { sem, book, s };
   }
-  return [];
+  return null;
+}
+// Our course whose page a subject in Hero opens; null for the other subjects,
+// which have a page of their own (renderHeroSubject).
+const pageOf = (s) => {
+  const c = s.course ? courseById(s.course) : null;
+  return c && heroCourse(c)?.s === s ? c : null;
+};
+
+// The Grades tab's scores that Hero has for one of our courses (see
+// heroScores): [{ key, i, v }].
+function heroScoresOf(c) {
+  const h = heroCourse(c);
+  return h ? heroScores(c, h.s, markLabels[c.id] ?? {}) : [];
 }
 const storedOf = (c, { key, i }) => (i === undefined ? scoresOf(c).values[key] : scoresOf(c).values[key]?.[i]) ?? null;
 function setScore(c, { key, i, v }) {
@@ -647,13 +671,19 @@ function setScore(c, { key, i, v }) {
 const partOf = (c, key) => c.parts.find((p) => p.key === key);
 const scoreLabel = (c, e) => `${partOf(c, e.key)?.label ?? e.key}${e.i === undefined ? "" : ` ${e.i + 1}`}`;
 // Hero's scores that differ from what the student typed: [{ c, key, i, v }].
-const heroDiffs = (only = COURSES) => only.flatMap((c) => heroScoresOf(c)
-  .filter((e) => { const x = storedOf(c, e); return x !== null && x !== e.v; }).map((e) => ({ c, ...e })));
-// Empty boxes in the Grades tab take Hero's scores on their own. True when
-// something was filled in.
-// The student is on a course page of the Grades tab, maybe typing scores.
-const typingScores = () => nav.tab === "grades" && !!nav.course && nav.course !== "plan";
+// With `empty`, those for boxes left empty as well.
+const heroDiffs = (only = COURSES, { empty = false } = {}) => only.flatMap((c) => heroScoresOf(c)
+  .filter((e) => { const x = storedOf(c, e); return x !== e.v && (empty || x !== null); }).map((e) => ({ c, ...e })));
+// The student is typing scores on a course page, or changed some on this
+// visit. Hero's don't go into empty boxes then; the page offers them instead
+// (heroPull).
+let edited = false;
+const typingScores = () => edited || !!document.activeElement?.matches("input[data-part]");
+// Empty boxes take Hero's scores on their own, once the cloud copy was read:
+// it may hold newer scores, typed on another device, and the newest save wins.
+// True when something was filled in.
 function fillFromHero() {
+  if (cloud && !sync.ready) return false;
   let filled = false;
   for (const c of COURSES) {
     for (const e of heroScoresOf(c)) {
@@ -667,12 +697,12 @@ function fillFromHero() {
 }
 // Puts Hero's scores in instead of the ones typed (every course's, or one's).
 function useHeroScores(id) {
-  const found = heroDiffs(id ? COURSES.filter((c) => c.id === id) : COURSES);
+  const found = id ? heroDiffs([courseById(id)], { empty: true }) : heroDiffs();
   if (!found.length) return;
   for (const e of found) setScore(e.c, e);
   save();
   haptic.done();
-  render({ animate: false });
+  refreshPage();
 }
 // "Midterm, Quizzes 1–5": the boxes that hold Hero's scores.
 function fromHeroLine(c) {
@@ -697,7 +727,9 @@ const diffList = (found) => found.map((e) => `${scoreLabel(e.c, e).toLowerCase()
 // "Game Theory", "Game Theory and Management", "A, B and C".
 const andList = (names) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
 
+// What's on the screen from Hero: its tab, or the course page that's open.
 function paintHero() {
+  if (onCoursePage()) return paintCourse();
   const box = $("#hero");
   if (!box) return;
   const focused = document.activeElement?.id === "gpa-chart";
@@ -730,8 +762,6 @@ const markPill = (mark) => {
   return `<span class="pill ${l ? `g-${family(l.letter)}` : "empty"}"><b>${fmt(mark)}</b></span>`;
 };
 
-// How close a course is to its absence limit: ok, warn (2 or fewer left), bad (none left).
-const absenceLevel = (left) => (left === null ? "none" : left <= 0 ? "bad" : left <= 2 ? "warn" : "ok");
 function leftBadge(s) {
   const label = s.left === null ? "–" : s.left < 0 ? `${-s.left} over` : s.left === 0 ? "None left" : `${s.left} left`;
   return `<span class="left ${absenceLevel(s.left)}">${esc(label)}</span>`;
@@ -785,7 +815,7 @@ const subjectKey = (sem, s) => `${sem.id}:${s.name}`;
 function summary(s, sem, columns) {
   const g = gradesOf(s, sem);
   const ours = ourPrediction(s, g);
-  if (ours?.total === null) return { g, ours, mark: null, text: "Add your scores in the Grades tab", next: null };
+  if (ours?.total === null) return { g, ours, mark: null, text: "Add your scores", next: null };
   if (ours) {
     const n = ours.next;
     return { g, ours, mark: ours.grade.letter, text: `Predicted ${fmt(ours.total)}`, next: n ? { label: n.next.letter, need: n.need } : { top: true } };
@@ -808,7 +838,8 @@ function subjectRow(s, sem, columns, sum = summary(s, sem, columns)) {
   const absences = absenceLine(s, sum.g.final !== null);
   const fresh = newList(newMarks(sem.id, s));
   const news = fresh.length ? `<div class="s new-line"><span class="new-tag">New</span>${esc(fresh.slice(0, 2).join(", "))}${fresh.length > 2 ? ` +${fresh.length - 2}` : ""}</div>` : "";
-  return `<button class="row course" data-subject="${esc(subjectKey(sem, s))}">
+  const page = pageOf(s);
+  return `<button class="row course" ${page ? `data-course="${page.id}"` : `data-subject="${esc(subjectKey(sem, s))}"`}>
       ${lead}
       <div class="body"><div class="t">${esc(c ? c.short : s.name)}</div><div class="s">${esc(sum.text)}</div>${absences ? `<div class="s">${absences}</div>` : ""}${news}</div>
       ${next}${chevron}</button>`;
@@ -984,7 +1015,7 @@ function heroPage() {
     const name = (s) => (s.course ? courseById(s.course).short : s.name);
     const early = book.subjects.filter((s) => sums.get(s).g.early !== undefined).map(name);
     const notes = [
-      mine.some((s) => sums.get(s).ours) ? "Your courses go by the Grades tab until their final grades are in: Hero's ratings don't follow the courses' formulas." : "",
+      mine.some((s) => sums.get(s).ours) ? "Until their final grades are in, your courses show the grade the app predicts from your scores: Hero's ratings don't follow the courses' formulas." : "",
       early.length === 1 ? `Hero shows a final grade for ${early[0]} before the exam, so it doesn't count until the exam is in.`
         : early.length ? `Hero shows final grades for ${andList(early)} before their exams, so they don't count until the exams are in.` : "",
     ].filter(Boolean).join(" ");
@@ -999,9 +1030,11 @@ function heroPage() {
   const layout = hero.layout === null ? ""
     : `<textarea class="layout" readonly aria-label="Data layout">${esc(hero.layout)}</textarea>
       <p class="note">Copy this and send it to whoever works on the bot. It has the layout of Hero's data, without your grades or name.</p>`;
-  return `${head}${scanCard()}${gpa}${picker}${body}
+  // The semester's courses first; the GPA by semester is a longer read.
+  return `${head}${scanCard()}${picker}${body}
     <div class="sync"><span>${status}</span>
       <button class="btn ghost${busy ? " spin" : ""}" data-action="hero-refresh"${busy ? " disabled" : ""}>${icon("refresh")}Refresh</button></div>
+    ${gpa}
     <div class="hero-links">
       <button class="link-btn" data-action="hero-layout"${busy ? " disabled" : ""}>${hero.copied ? "Layout copied ✓" : "Copy data layout"}</button>
       <button class="link-btn danger" data-action="hero-disconnect">Disconnect</button>
@@ -1009,6 +1042,7 @@ function heroPage() {
 }
 
 function renderHero() {
+  if (hero.form && !hero.login && $("[data-form=hero]")) return; // a login being typed stays
   view.innerHTML = '<div id="hero"></div>';
   paintHero();
   loadHero();
@@ -1410,9 +1444,9 @@ function equation(g, pf = false) {
 // Hero's other columns, those with a mark: the average of the lesson marks,
 // self-study, the midterm and the rating of each rating period.
 const COLUMNS = [["average", "Average"], ["selfStudy", "Self-study"], ["midterm", "Midterm"], ["rating", "Rating"]];
-function periodRows(g) {
+function periodRows(g, { midterm = null } = {}) { // midterm: one that's shown already
   const many = g.periods.length > 1;
-  return g.periods.flatMap((p, i) => COLUMNS.filter(([key]) => p[key] !== null)
+  return g.periods.flatMap((p, i) => COLUMNS.filter(([key]) => p[key] !== null && !(key === "midterm" && p[key] === midterm))
     .map(([key, label]) => [many ? `${label}, period ${i + 1}` : label, p[key]]));
 }
 const kvList = (rows) => (rows.length ? `<div class="kv">${rows.map(([k, v]) => `<div><span>${esc(k)}</span><b>${fmt(v)}</b></div>`).join("")}</div>` : "");
@@ -1424,9 +1458,10 @@ function breakdown(g) {
 
 // A grade and the exam score it needs: ✓ when any score will do, ✕ when even
 // 100 won't.
+const needText = (need) => (need === null ? ["✕", " off", "out of reach"]
+  : need === 0 ? ["✓", " ok", "any score"] : [fmt(need), "", `${fmt(need)} or more`]);
 function needChip(label, need, fam = family(label)) {
-  const [value, cls, says] = need === null ? ["✕", " off", "out of reach"]
-    : need === 0 ? ["✓", " ok", "any score"] : [fmt(need), "", `${fmt(need)} or more`];
+  const [value, cls, says] = needText(need);
   return `<div class="nchip g-${fam}${cls}" role="listitem" aria-label="${label}: ${says}"><span>${label}</span><b>${value}</b></div>`;
 }
 
@@ -1449,39 +1484,33 @@ function examCard(g, columns, pf = false) {
     <p class="note">${esc(from)}Final grade = 60% admission rating + 40% exam. ✓: any score will do. ✕: out of reach, even with 100.</p>`;
 }
 
-// One of our courses before its final grade (see ourPrediction): the grade
-// the Grades tab predicts and the final exam score each grade needs there,
-// then Hero's own numbers, as Hero has them.
-function ourCourseCards(ours, g, credits) {
-  const { c } = ours;
-  const diffs = heroDiffs([c]);
-  const pull = !diffs.length ? "" : `<button class="link-btn" data-action="use-hero" data-id="${c.id}">Use Hero's ${
-    diffs.length === 1 ? `${scoreLabel(c, diffs[0]).toLowerCase()}, ${fmt(diffs[0].v)},` : `marks (${diffs.length})`} in the Grades tab</button>`;
-  const edit = (label) => `${pull}<button class="link-btn" data-course="${c.id}">${label}</button>`;
-  const head = `<h2 class="section-head">Predicted grade${credits ? `<span class="aside">${pluralize(credits, "credit")}</span>` : ""}</h2>`;
-  const grade = ours.total === null
-    ? `<section class="card hgrade"><p class="hero-none">Add your scores in the Grades tab to see the grade you're heading for and the final exam score each grade needs.</p>${edit("Add your scores")}</section>`
-    : `<section class="card hgrade">
-        <div class="res-top">${badge(ours.grade.letter, "xl")}
-          <div><div class="res-total"><b>${fmt(ours.total)}</b> <span>/ 100</span></div>
-            <div class="res-line">With <b>${fmt(scoresOf(c).final)}</b> on the final</div>
-            <div class="res-line"><b>${points(ours.grade.points)}</b> grade points</div></div>
-        </div>${edit("Edit your scores")}</section>`;
-  const needs = ours.total === null ? "" : `<h2 class="section-head">Final exam needed<span class="aside">For each grade</span></h2>
-    <section class="card">${admittedLine(g)}<div class="needs-grid" role="list">${GRADES.filter((x) => x.letter !== "F")
-      .map((x) => needChip(x.letter, neededFor(c, x.min))).join("")}</div></section>
-    <p class="note">From your scores in the Grades tab and the course's formula. ✓: any score will do. ✕: out of reach, even with 100.</p>`;
+// Hero's grade for a course: admission rating + exam = final grade, then its
+// other columns.
+function gradeCard(title, g, { pf = false, credits = null } = {}) {
+  const about = [pf ? "Pass/fail" : null, credits ? pluralize(credits, "credit") : null].filter(Boolean).join(" · ");
+  const notes = [
+    g.early === undefined ? "" : `Hero shows a final grade of ${fmt(g.early)} before the exam. It counts once the exam is in.`,
+    pf ? `A pass/fail course: a final grade of ${PASS} or more passes. It shows P or F and doesn't count toward your GPA.` : "",
+  ].filter(Boolean).join(" ");
+  return `<h2 class="section-head">${title}${about ? `<span class="aside">${esc(about)}</span>` : ""}</h2>
+    <section class="card hgrade">${equation(g, pf) + breakdown(g) || '<p class="hero-none">No grades in Hero yet.</p>'}</section>
+    ${notes ? `<p class="note">${esc(notes)}</p>` : ""}`;
+}
+
+// Hero's own numbers for one of our courses before its final grade, but for the
+// midterm, which goes in its box. They don't follow the course's formula, so
+// the app doesn't work anything out from them.
+function inHeroCard(c, g) {
   const rows = [
-    ...periodRows(g),
+    ...periodRows(g, { midterm: heroScoresOf(c).find((e) => e.key === "midterm")?.v }),
     ["Admission rating", g.admission],
     ["Exam", g.exam],
     ["Retake", g.retake],
     ["Final grade, before the exam", g.early ?? null],
   ].filter(([, v]) => v !== null);
-  const inHero = !rows.length ? "" : `<h2 class="section-head">In Hero</h2>
-    <section class="card hgrade">${needs ? "" : admittedLine(g)}${kvList(rows)}</section>
+  return !rows.length ? "" : `<h2 class="section-head">In Hero</h2>
+    <section class="card in-hero">${rows.map(([k, v]) => `<span class="nw">${esc(k)} <b>${fmt(v)}</b></span>`).join("")}</section>
     <p class="note">Hero works out its ratings its own way, not with this course's formula, so they aren't used here.${g.early === undefined ? "" : " Its final grade counts once the exam is in."}</p>`;
-  return head + grade + needs + inHero;
 }
 
 const MISSED = {
@@ -1523,9 +1552,8 @@ function missedRow(d) {
 
 // Absences against the limit, then the days with missed classes.
 function attendanceCard(s) {
-  const head = '<h2 class="section-head">Attendance</h2>';
   const days = missedDays(s.lessons);
-  if (s.used === null && !days.length) return `${head}<section class="card"><p class="hero-none">No attendance in Hero yet.</p></section>`;
+  if (s.used === null && !days.length) return '<section class="card"><p class="hero-none">No attendance in Hero yet.</p></section>';
   const used = s.used ?? 0;
   const limit = s.limit ?? null;
   const counted = s.counted ?? used;
@@ -1536,7 +1564,7 @@ function attendanceCard(s) {
     late ? `${late} late` : null,
     limit === null ? null : `${limit}${s.onlyUnexcused ? " unexcused" : ""} allowed`,
   ].filter(Boolean).join(" · ");
-  return `${head}<section class="card list hlist">
+  return `<section class="card list hlist">
       <div class="att">
         <div class="att-top"><div class="att-n"><b>${used}</b><span>${used === 1 ? "absence" : "absences"}</span></div>${s.left === null ? "" : leftBadge(s)}</div>
         ${fill === null ? "" : `<div class="meter ${absenceLevel(s.left)}" role="img" aria-label="${counted} of ${limit} allowed absences"><i style="width:${(fill * 100).toFixed(1)}%"></i></div>`}
@@ -1595,7 +1623,7 @@ function paintMarks() {
   const box = $("#marks");
   if (!box || !hero.marksFor) return;
   const open = box.querySelector("details")?.open;
-  box.innerHTML = marksCard(hero.marksFor.s, hero.marksFor.c);
+  put(box, marksCard(hero.marksFor.s, hero.marksFor.c));
   const more = box.querySelector("details");
   if (more && (open || more.querySelector(".picking"))) more.open = true;
 }
@@ -1624,7 +1652,7 @@ async function setLabel(part) {
   dataPromise = loadData().then((d) => ({ ...d, markParts: r.markParts }));
   fillFromHero();
   haptic.done();
-  paintMarks();
+  paintCourse();
 }
 
 function marksCard(s, c = null) {
@@ -1647,62 +1675,51 @@ function marksCard(s, c = null) {
     <section class="card list hlist">${marked.length ? rowsWithMore(marked.map((l) => markRow(l, c, slots.get(l) ?? null)), 5) : '<p class="hero-none">No marks in Hero yet.</p>'}</section>${hint}`;
 }
 
-// A course from Hero: its grade (for our courses before their final grade,
-// the Grades tab's prediction instead), the exam score each grade needs, its
-// attendance and its marks.
-function renderHeroSubject({ sem, book, s }) {
-  // What's new since the last visit stays marked while this page is open.
-  const pageKey = subjectKey(sem, s);
-  if (hero.freshFor !== pageKey) {
-    const fresh = newMarks(sem.id, s);
-    hero.freshFor = pageKey;
-    hero.fresh = new Set(fresh.map((x) => x.key));
-    hero.freshList = newList(fresh);
+// What's new in a course since the student last looked, as a card for the top
+// of its page. It stays there while the page is open; the marks count as seen.
+function newCard(sem, s) {
+  const page = subjectKey(sem, s);
+  if (hero.freshFor !== page) {
+    hero.freshFor = page;
+    hero.fresh = new Set();
+    hero.freshList = [];
+  }
+  const fresh = newMarks(sem.id, s);
+  if (fresh.length) {
+    for (const x of fresh) hero.fresh.add(x.key);
+    hero.freshList.push(...newList(fresh));
     markSeen(sem.id, s);
     renderTabbar();
-  } else if (newMarks(sem.id, s).length) {
-    for (const x of newMarks(sem.id, s)) { hero.fresh.add(x.key); hero.freshList.push(newList([x])[0]); }
-    markSeen(sem.id, s);
   }
-  const news = hero.freshList?.length ? `<section class="card new-card"><span class="new-tag">New</span>${esc(hero.freshList.join(", "))}</section>` : "";
-  const c = s.course ? courseById(s.course) : null;
-  // Admins label this term's marks of our courses (see markRow).
-  const labelCourse = c && isOurTerm(sem) ? c : null;
-  hero.marksFor = { s, c: labelCourse };
+  return hero.freshList.length
+    ? `<section class="card new-card"><span class="new-tag">New</span>${esc(hero.freshList.join(", "))}</section>` : "";
+}
+
+const backButton = () => (inTg ? "" : `<button class="back" data-action="back" aria-label="Back">${icon("back")}</button>`);
+const gradePill = (letter, mark) => `<span class="pill g-${family(letter)}"><b>${letter}</b>${fmt(mark)}</span>`;
+
+// A subject from Hero that isn't one of our courses this term: its grade, the
+// exam score each grade needs, its attendance and its marks. (Our courses:
+// renderCourse.)
+function renderHeroSubject({ sem, book, s }) {
   const g = gradesOf(s, sem);
-  const ours = ourPrediction(s, g);
   const pf = passFail(s);
-  const credits = creditsFinder()(s);
-  let pill = "";
-  let cards;
-  if (ours) {
-    if (ours.total !== null) pill = `<span class="pill g-${family(ours.grade.letter)}"><b>${ours.grade.letter}</b>${fmt(ours.total)}</span>`;
-    cards = ourCourseCards(ours, g, credits);
-  } else {
-    const mark = finalMark(g, pf);
-    if (mark) pill = `<span class="pill g-${family(mark)}"><b>${mark}</b>${fmt(g.final)}</span>`;
-    const grade = equation(g, pf) + breakdown(g);
-    const about = [pf ? "Pass/fail" : null, credits ? pluralize(credits, "credit") : null].filter(Boolean).join(" · ");
-    const notes = [
-      g.early === undefined ? "" : `Hero shows a final grade of ${fmt(g.early)} before the exam. It counts once the exam is in.`,
-      pf ? `A pass/fail course: a final grade of ${PASS} or more passes. It shows P or F and doesn't count toward your GPA.` : "",
-    ].filter(Boolean).join(" ");
-    cards = `<h2 class="section-head">Grade${about ? `<span class="aside">${esc(about)}</span>` : ""}</h2>
-      <section class="card hgrade">${grade || '<p class="hero-none">No grades in Hero yet.</p>'}</section>
-      ${notes ? `<p class="note">${esc(notes)}</p>` : ""}
-      ${examCard(g, book.columns, pf)}`;
-  }
+  const mark = finalMark(g, pf);
+  hero.marksFor = { s, c: null };
   view.innerHTML = `
     <header class="topbar" id="topbar">
-      ${inTg ? "" : `<button class="back" data-action="back" aria-label="Back">${icon("back")}</button>`}
-      <div class="name"><b>${esc(c ? `${c.emoji} ${c.short}` : s.name)}</b><small>${esc([semName(sem), c?.code].filter(Boolean).join(" · "))}</small></div>
-      ${pill}
+      ${backButton()}
+      <div class="name"><b>${esc(s.name)}</b><small>${esc(semName(sem))}</small></div>
+      ${mark ? gradePill(mark, g.final) : ""}
     </header>
-    ${news}
-    ${cards}
+    ${newCard(sem, s)}
+    ${gradeCard("Grade", g, { pf, credits: creditsFinder()(s) })}
+    ${examCard(g, book.columns, pf)}
+    <h2 class="section-head">Attendance</h2>
     ${attendanceCard(s)}
-    <div id="marks">${marksCard(s, labelCourse)}</div>
+    <div id="marks"></div>
     <p class="foot">From Hero ${ago(book.at)}</p>`;
+  paintMarks();
 }
 
 const old = (at, fresh) => !at || Date.now() - at >= fresh;
@@ -1710,7 +1727,9 @@ const old = (at, fresh) => !at || Date.now() - at >= fresh;
 // Reads the list of semesters (if it's old) and the chosen semester's
 // gradebook (if it's old, or with `force`), then the rest for the GPA (see
 // loadHeroHistory). Several semesters can load at once.
-async function loadHero({ force = false } = {}) {
+// `ours` reads the term our courses are for, whichever semester is chosen in
+// the Hero tab.
+async function loadHero({ force = false, ours = false } = {}) {
   if (!hero.login) return;
   const token = hero.login.token;
   if (force) hero.infoFails = 0;
@@ -1731,7 +1750,7 @@ async function loadHero({ force = false } = {}) {
         hero.loading.delete("list");
       }
     }
-    const sem = heroSemester();
+    const sem = ours ? hero.cache.semesters.find(isOurTerm) : heroSemester();
     if (sem && !hero.loading.has(sem.id) && (force || old(hero.cache.books[sem.id]?.at, HERO_FRESH))) {
       hero.loading.add(sem.id);
       hero.error = null;
@@ -1743,7 +1762,7 @@ async function loadHero({ force = false } = {}) {
         hero.cache.books[sem.id] = { subjects: got.subjects, columns: got.columns, at: Date.now() };
         saveHeroCache();
         baselineSeen(sem.id);
-        if (isOurTerm(sem) && !typingScores() && fillFromHero() && nav.tab === "grades") render({ animate: false }); // not under the student's typing
+        showBook(sem);
       } finally {
         hero.loading.delete(sem.id);
       }
@@ -1759,6 +1778,14 @@ async function loadHero({ force = false } = {}) {
   loadHeroHistory({ credits: force });
 }
 
+// A semester's gradebook came in: our courses' scores fill empty boxes, and an
+// open course page and the Grades tab show what's new (the Hero tab: paintHero).
+function showBook(sem) {
+  const filled = isOurTerm(sem) && !typingScores() && fillFromHero();
+  if (onCoursePage()) paintCourse();
+  else if (nav.tab === "grades" && (inDetail() ? filled : gradesPage() !== gradesShown)) render({ animate: false });
+}
+
 // Reads the student ID from Hero's profile (every HERO_LIST_FRESH) to fill in
 // the one for exam rooms. Not reading it is fine: it can be typed in.
 async function loadHeroProfile(token) {
@@ -1766,6 +1793,7 @@ async function loadHeroProfile(token) {
   hero.loading.add("profile");
   try {
     const { profile, raw } = await heroProfile(token);
+    await sync.read; // as in fillFromHero
     if (hero.login?.token !== token) return;
     hero.raw = { ...hero.raw, profile: raw };
     hero.cache.profileAt = Date.now();
@@ -1872,7 +1900,7 @@ async function loadHeroHistory({ credits = false } = {}) {
           hero.cache.books[sem.id] = { subjects: got.subjects, columns: got.columns, at: Date.now() };
           saveHeroCache();
           baselineSeen(sem.id);
-          if (isOurTerm(sem) && !typingScores() && fillFromHero() && nav.tab === "grades") render({ animate: false }); // not under the student's typing
+          showBook(sem);
           changed = true;
         } catch (e) {
           // Logged out or offline: stop. Anything else: on to the next semester.
@@ -1907,15 +1935,24 @@ function heroFailed(e, token) {
   if (!(e instanceof HeroError)) console.error(e);
   hero.error = { message: e instanceof HeroError ? e.message : "Something went wrong while reading Hero.", kind: e.kind ?? "error" };
   if (e.kind === "expired") {
-    forgetHero();
+    forgetHero({ expired: true });
     hero.form = true;
+    if (nav.tab === "grades" && !inDetail()) render({ animate: false }); // no absences to warn about any more: say why
   }
 }
 
+// Without a login there are no absences or new marks to show. When Hero ended
+// it by itself, the Grades tab and the course pages say so.
+const heroAgain = () => !hero.expired ? "" : `<section class="card list icons"><button class="row" data-action="hero-open">
+    <div class="tile hero">${icon("cap")}</div>
+    <div class="body"><div class="t">Log in to Hero again</div><div class="s">Hero logged you out, so your absences and new marks aren't shown</div></div>
+    ${chevron}</button></section>`;
+
 // Removes Hero's login and everything read from Hero from this phone (the
-// email stays, to fill in the form).
-function forgetHero() {
+// email stays, to fill in the form). `expired`: Hero ended the login.
+function forgetHero({ expired = false } = {}) {
   hero.login = null;
+  hero.expired = expired;
   hero.cache = heroCache(null);
   hero.pick = null;
   hero.gpaPick = null;
@@ -1928,9 +1965,10 @@ function forgetHero() {
   writeJson(HERO_SEEN_KEY, null);
   hero.layout = null;
   hero.copied = false;
-  writeJson(HERO_KEY, hero.email ? { email: hero.email } : null);
+  keepHeroEmail();
   writeJson(HERO_CACHE_KEY, null);
 }
+const keepHeroEmail = () => writeJson(HERO_KEY, hero.email || hero.expired ? { email: hero.email, expired: hero.expired } : null);
 
 async function copyHeroLayout() {
   if (!hero.raw) await loadHero({ force: true });
@@ -1966,7 +2004,12 @@ document.addEventListener("click", (e) => {
     haptic.select();
     hero.form = action === "hero-open";
     hero.error = null;
-    paintHero();
+    if (action === "hero-cancel" && hero.expired) { // not now: stop asking
+      hero.expired = false;
+      keepHeroEmail();
+    }
+    if (nav.tab === "hero" && !inDetail()) paintHero();
+    else go({ tab: "hero", course: null, subject: null }); // from the Grades tab or a course page
     if (hero.form) $("[data-form=hero] input[name=email]")?.focus();
   }
   if (action === "hero-scan") startScan();
@@ -2006,7 +2049,7 @@ document.addEventListener("click", (e) => {
   }
 });
 
-// A semester in the GPA list: its courses show below.
+// A semester in the GPA list: its courses show at the top.
 document.addEventListener("click", (e) => {
   const id = e.target.closest("[data-hero-pick]")?.dataset.heroPick;
   if (!id) return;
@@ -2065,6 +2108,7 @@ document.addEventListener("submit", async (e) => {
     saveHeroCache();
     hero.connecting = false;
     hero.form = false;
+    hero.expired = false;
     hero.error = null;
     haptic.done();
     loadHero({ force: true });
@@ -2189,23 +2233,25 @@ const TABS = [
 ];
 const HERO_TAB = ["hero", "Hero", "gradebook"];
 const tabs = () => [...TABS, HERO_TAB];
-const nav = { tab: "grades", course: null, subject: null }; // subject: a Hero course ("<semester id>:<name>")
-// A course page (ours, or a Hero course): no tab bar, and a back button.
+const nav = { tab: "grades", course: null, subject: null }; // course: one of ours, or "plan"; subject: another one in Hero ("<semester id>:<name>")
+// A course page or the planner: no tab bar, and a back button.
 function inDetail(n = nav) {
   return !!(n.course || n.subject);
 }
+// The page of one of our courses, the same from the Grades and Hero tabs.
+const onCoursePage = () => !!nav.course && nav.course !== "plan";
 const scrollMemory = {};
 let soonCount = 0;
 
-// Back to the list; from one of our courses opened on a Hero course's page
-// ("Edit your scores"), back to that page.
-const back = () => go(nav.course && nav.subject ? { course: null } : { course: null, subject: null });
+const back = () => go({ course: null, subject: null }); // to the tab it was opened from
 
 function go(next) {
   const from = { ...nav };
   if (!inDetail(from)) scrollMemory[from.tab] = scrollY;
   Object.assign(nav, next);
+  edited = false;
   render();
+  if (onCoursePage()) loadHero({ ours: true }); // its marks and attendance, if they're old
   // Coming back from a course returns to the same place in the list (again on
   // the next frame, once the deadlines below the list are back in place).
   const y = inDetail(from) && !inDetail() ? scrollMemory[nav.tab] ?? 0 : 0;
@@ -2213,13 +2259,16 @@ function go(next) {
   if (y) requestAnimationFrame(() => scrollTo(0, y));
 }
 
+// Shows new scores or labels: a course page is updated in place.
+const refreshPage = () => (onCoursePage() ? paintCourse() : render({ animate: false }));
+
 function render({ animate = true } = {}) {
   renderId++;
   const course = COURSES.find((c) => c.id === nav.course);
   const plan = nav.course === "plan";
-  const subject = nav.tab === "hero" && nav.subject ? findHeroSubject(nav.subject) : null;
-  if (!subject) {
-    nav.subject = null;
+  const subject = nav.subject ? findHeroSubject(nav.subject) : null;
+  if (!subject) nav.subject = null;
+  if (!subject && !course) {
     hero.freshFor = null; // what was new on a course page counts as seen now
     hero.freshList = [];
   }
@@ -2313,11 +2362,29 @@ addEventListener("scroll", () => $("#topbar")?.classList.toggle("stuck", scrollY
 // ---- Grades tab -----------------------------------------------------------------
 const RING = 2 * Math.PI * 32;
 
+// "7 absences · 1 left" for a course near its absence limit, else nothing.
+const absenceAlert = (s, sem) => (absenceWarning(s, semesterOpen(sem, hero.cache.semesters)) ? `<div class="s">${absenceLine(s)}</div>` : "");
+
+// The same for the subjects that aren't in the list of courses (languages…).
+function otherAbsences() {
+  const sem = hero.login ? currentSemester(hero.cache.semesters) : null;
+  const rows = (hero.cache.books[sem?.id]?.subjects ?? []).filter((s) => !pageOf(s))
+    .map((s) => [s, absenceAlert(s, sem)]).filter(([, alert]) => alert)
+    .map(([s, alert]) => `<button class="row" data-subject="${esc(subjectKey(sem, s))}">
+      <div class="badge emoji" aria-hidden="true">📘</div>
+      <div class="body"><div class="t">${esc(s.name)}</div>${alert}</div>
+      ${chevron}</button>`);
+  return rows.length ? `<h2 class="section-head">Absences in other subjects</h2>
+    <section class="card list badges">${rows.join("")}</section>` : "";
+}
+
 function courseRow(c, totals) {
+  const h = heroCourse(c);
+  const alert = h ? absenceAlert(h.s, h.sem) : "";
   if (!hasScores(c)) {
     return `<button class="row course" data-course="${c.id}">
         <div class="badge empty">–</div>
-        <div class="body"><div class="t">${c.short}</div><div class="s">Add your scores</div></div>
+        <div class="body"><div class="t">${c.short}</div><div class="s">Add your scores</div>${alert}</div>
         ${chevron}</button>`;
   }
   const t = (totals[c.id] = totalOf(c));
@@ -2328,7 +2395,7 @@ function courseRow(c, totals) {
     : `<small>${n.next.letter} needs</small><b>${fmt(n.need)}</b>`;
   return `<button class="row course" data-course="${c.id}">
       ${badge(g.letter)}
-      <div class="body"><div class="t">${c.short}</div><div class="s">${fmt(t)} with ${fmt(scoresOf(c).final)} on the final</div></div>
+      <div class="body"><div class="t">${c.short}</div><div class="s">${fmt(t)} with ${fmt(scoresOf(c).final)} on the final</div>${alert}</div>
       <div class="next">${next}</div>
       ${chevron}</button>`;
 }
@@ -2346,7 +2413,8 @@ function heroRow() {
       <span class="val">Use</span></button></section>`;
 }
 
-function renderGrades() {
+let gradesShown = null; // the Grades tab as it was last drawn
+function gradesPage() {
   const name = inTg ? tg.initDataUnsafe?.user?.first_name : null;
   const totals = {};
   const rows = COURSES.map((c) => courseRow(c, totals)).join("");
@@ -2354,10 +2422,16 @@ function renderGrades() {
   const counted = COURSES.filter((c) => c.id in totals);
   const credits = counted.reduce((s, c) => s + c.credits, 0);
   const summary = g === null
-    ? `<section class="card welcome">
-        <div class="big-emoji">🎓</div>
-        <div><b>See where you stand</b>
-          <p>Add your scores in a course to see your predicted grade, the final you need for each grade, and your GPA.</p></div>
+    ? `<section class="card list icons">
+        <div class="welcome">
+          <div class="big-emoji">🎓</div>
+          <div><b>See where you stand</b>
+            <p>Add your scores in a course to see your predicted grade, the final you need for each grade, and your GPA.</p></div>
+        </div>
+        ${hero.login || hero.expired ? "" : `<button class="row" data-action="hero-open">
+          <div class="tile hero">${icon("cap")}</div>
+          <div class="body"><div class="t">Connect Hero</div><div class="s">It fills in most of your scores for you</div></div>
+          ${chevron}</button>`}
       </section>`
     : `<section class="card gpa">
         <div class="ring"><svg viewBox="0 0 76 76" aria-hidden="true"><circle class="bg" cx="38" cy="38" r="32"/>
@@ -2368,7 +2442,7 @@ function renderGrades() {
           <div class="meta">Out of 4.5, with your expected finals</div></div>
       </section>`;
 
-  view.innerHTML = `
+  return `
     <header class="page-head">
       <h1 class="title">${name ? `Hi, ${esc(name)} 👋` : "Grades"}</h1>
       <p class="subtitle">Economics &amp; Data Science ’28 · ${TERM}</p>
@@ -2382,11 +2456,16 @@ function renderGrades() {
     <h2 class="section-head">Courses${g === null ? "" : '<span class="aside">Next grade</span>'}</h2>
     <section class="card list badges">${rows}</section>
     ${heroRow()}
+    ${heroAgain()}
     <p class="note">Not graded yet counts as ${state.ungraded ? "full marks" : "zero"}. You can change this in any course.</p>
+    ${otherAbsences()}
     <div id="soon"></div>
     <div id="home-screen">${homeScreenRow()}</div>
     <div id="sync-foot">${syncFoot()}</div>`;
+}
 
+function renderGrades() {
+  view.innerHTML = gradesShown = gradesPage();
   whenData((r) => {
     const next = examsOf(r)[0];
     if (next) $("#next-exam").innerHTML = nextExamCard(next, r.tz);
@@ -2821,7 +2900,7 @@ function renderPlan() {
   const left = COURSES.length - courses.length;
   view.innerHTML = `
     <header class="topbar" id="topbar">
-      ${inTg ? "" : `<button class="back" data-action="back" aria-label="Back">${icon("back")}</button>`}
+      ${backButton()}
       <div class="name"><b>🎯 Finals planner</b><small>Now ${now === null ? "–" : gpaText(now)} predicted</small></div>
     </header>
     <h2 class="section-head">GPA you want</h2>
@@ -2844,10 +2923,10 @@ function renderPlan() {
   });
 }
 
-// On a course page: Hero's scores that differ from the ones typed (one tap
-// uses them), and which boxes hold Hero's scores.
+// On a course page: Hero's scores that aren't in the boxes (one tap uses
+// them), and which boxes hold Hero's scores.
 function heroPull(c) {
-  const diffs = heroDiffs([c]);
+  const diffs = heroDiffs([c], { empty: true });
   const from = fromHeroLine(c);
   const pull = !diffs.length ? "" : `<button class="hero-pull" data-action="use-hero" data-id="${c.id}">
       <span>Hero has ${diffs.map((e) => `${esc(scoreLabel(c, e).toLowerCase())}: <b>${fmt(e.v)}</b>`).join(", ")}</span>
@@ -2855,19 +2934,18 @@ function heroPull(c) {
   return pull + (from ? `<p class="hero-from">From Hero: ${esc(from)}</p>` : "");
 }
 
+// The page of one of our courses, the same from the Grades and Hero tabs: the
+// student's scores, the grade they predict and the final each grade needs, then
+// attendance and marks from Hero, what's coming up, and the materials. Once
+// Hero has the final grade, it comes first and the prediction folds away.
 function renderCourse(c) {
   const s = scoresOf(c);
-  view.innerHTML = `
-    <header class="topbar" id="topbar">
-      ${inTg ? "" : `<button class="back" data-action="back" aria-label="Back">${icon("back")}</button>`}
-      <div class="name"><b>${c.emoji} ${c.short}</b><small>${c.code} · ${c.credits} credits</small></div>
-      <div id="pill"></div>
-    </header>
-    <div id="course-exam"></div>
-
+  const done = hasFinal(c);
+  const unfolded = !!$(".calc")?.open; // drawn again (scores cleared): stays open
+  const prediction = `
     <h2 class="section-head">Your scores<button data-action="clear">Clear</button></h2>
     <section class="card">
-      ${heroPull(c)}
+      <div id="hero-pull"></div>
       ${c.parts.map((p) => partField(p, s)).join("")}
       <div class="setting"><span>Not graded yet counts as</span>
         <span class="seg" role="group" aria-label="Not graded yet counts as">
@@ -2896,39 +2974,60 @@ function renderCourse(c) {
         <label for="final-n">Final exam <span class="w">${c.finalWeight}%</span></label>
         <input class="num" id="final-n" inputmode="decimal" enterkeyhint="done" value="${fmt(s.final)}">
       </div>
-      <input class="slider" id="final" type="range" min="0" max="100" step="0.5" value="${s.final}" aria-label="Expected final exam score">
+      <input class="slider" id="final" type="range" min="0" max="100" step="0.5" value="${s.final}" style="--p: ${finalFill(s.final)}" aria-label="Expected final exam score">
       <div class="hint-line" id="r-next"></div>
     </section>
 
     <h2 class="section-head">Final exam needed<span class="aside">Tap one to try it</span></h2>
-    <section class="card list needs" id="needs"></section>
-    ${c.note ? `<p class="note">${c.note}</p>` : ""}
+    <section class="card"><div id="admitted"></div><div class="needs-grid" id="needs"></div></section>
+    <p class="note" id="needs-note"></p>
+    ${c.note ? `<p class="note">${c.note}</p>` : ""}`;
+  view.innerHTML = `
+    <header class="topbar" id="topbar">
+      ${backButton()}
+      <div class="name"><b>${c.emoji} ${c.short}</b><small>${c.code} · ${c.credits} credits</small></div>
+      <div id="pill"></div>
+    </header>
+    <div id="course-new"></div>
+    <div id="course-exam"></div>
+    ${done ? `<div id="course-final"></div>
+      <details class="fold calc"${unfolded ? " open" : ""}><summary class="card row">
+        <div class="body"><div class="t">Your scores and prediction</div><div class="s" id="calc-sub"></div></div>${chevron}</summary>${prediction}</details>`
+    : prediction}
+
+    <div id="hero-again"></div>
+    <div id="attendance-head"></div>
+    <div id="attendance"></div>
+    <div id="marks"></div>
+    <div id="in-hero"></div>
 
     <div id="course-deadlines"></div>
 
     <h2 class="section-head">Materials</h2>
     <section class="card list icons">${materialRows(c)}</section>`;
 
-  // Scores
-  const inputs = [...view.querySelectorAll("[data-part]")];
-  const stored = (input) => {
-    const { part, i } = input.dataset;
-    return i === undefined ? s.values[part] : s.values[part]?.[+i];
+  // Saved only when the student changes something: a newer save on another
+  // device would lose against one made by just opening the page.
+  const changed = () => {
+    save();
+    if (showResult(c)) haptic.select();
   };
+
+  // Scores
+  const inputs = [...view.querySelectorAll("input[data-part]")];
   for (const [n, input] of inputs.entries()) {
     input.addEventListener("input", () => {
       const r = readNum(input.value);
       input.classList.toggle("bad", !r.ok);
       if (!r.ok) return;
-      const { part, i } = input.dataset;
-      if (i === undefined) s.values[part] = r.v;
-      else (s.values[part] ??= [])[+i] = r.v;
-      update(c);
+      edited = true;
+      setScore(c, { ...boxOf(input), v: r.v });
+      changed();
     });
     input.addEventListener("blur", () => {
       if (!input.classList.contains("bad")) return;
       input.classList.remove("bad");
-      input.value = show(stored(input));
+      input.value = show(storedOf(c, boxOf(input)));
     });
     input.addEventListener("keydown", (e) => {
       if (e.key !== "Enter") return;
@@ -2942,11 +3041,12 @@ function renderCourse(c) {
       state.ungraded = +b.dataset.ungraded;
       for (const x of view.querySelectorAll("[data-ungraded]")) x.setAttribute("aria-pressed", String(x === b));
       haptic.select();
-      update(c);
+      changed();
     });
   }
   $("[data-action=clear]").addEventListener("click", () => confirmThen(`Clear your ${c.short} scores on this device?`, () => {
     state.courses[c.id] = blank();
+    edited = true; // Hero's scores aren't put straight back
     save();
     haptic.done();
     render({ animate: false });
@@ -2958,8 +3058,8 @@ function renderCourse(c) {
     s.final = v;
     if (from !== slider) slider.value = v;
     if (from !== box) box.value = fmt(v);
-    slider.style.setProperty("--p", `calc(13px + (100% - 26px) * ${v / 100})`);
-    update(c);
+    slider.style.setProperty("--p", finalFill(v));
+    changed();
   };
   slider.addEventListener("input", () => {
     box.classList.remove("bad");
@@ -2976,16 +3076,17 @@ function renderCourse(c) {
   });
   box.addEventListener("keydown", (e) => e.key === "Enter" && box.blur());
   $("#needs").addEventListener("click", (e) => {
-    const row = e.target.closest("[data-try]");
-    if (!row) return;
+    const chip = e.target.closest("[data-try]");
+    if (!chip) return;
     haptic.tap();
-    setFinal(+row.dataset.try);
+    setFinal(+chip.dataset.try);
   });
 
   lastLetter = undefined;
-  setFinal(s.final, null);
+  paintCourse();
 
   whenData((r) => {
+    paintCourse(); // whether the student is a group admin is known now
     const exam = examsOf(r).find((x) => x.course === c);
     if (exam) $("#course-exam").innerHTML = examCountdown(exam, r.tz);
     // This course's deadlines and the student's own rows (e.g. the exam room).
@@ -3003,24 +3104,77 @@ function renderCourse(c) {
   });
 }
 
-function needRow(c, grade, current) {
-  const need = neededFor(c, grade.min);
-  const mine = grade.letter === current.letter;
-  const value = need === null ? '<span class="val muted">out of reach</span>'
-    : need === 0 ? '<span class="val ok">any score</span>'
-    : `<span class="val">${fmt(need)}</span>`;
-  const attrs = need ? `data-try="${need}" aria-label="Try ${fmt(need)} on the final"` : "disabled";
-  return `<button class="row need g-${family(grade.letter)}${mine ? " current" : ""}${need === null ? " locked" : ""}" ${attrs}>
-      ${badge(grade.letter, "sm")}
-      <div class="body"><div class="t">${grade.min}+ total${mine ? '<span class="you">You</span>' : ""}</div></div>
-      ${value}</button>`;
+// Which score a box on the course page is for: { key, i }, as in storedOf.
+const boxOf = ({ dataset }) => ({ key: dataset.part, i: dataset.i === undefined ? undefined : +dataset.i });
+// Where the slider's filled part ends (the middle of its 26px thumb).
+const finalFill = (v) => `calc(13px + (100% - 26px) * ${v / 100})`;
+// Hero has the course's final grade (see gradesOf).
+const hasFinal = (c) => {
+  const h = heroCourse(c);
+  return !!h && gradesOf(h.s, h.sem).final !== null;
+};
+
+// What can change on a course page while it's open: what Hero has, and the
+// boxes its scores go into. The box being typed in and the slider are left alone.
+function paintCourse() {
+  const c = courseById(nav.course);
+  if (!c || !$("#attendance")) return;
+  const h = heroCourse(c);
+  const done = hasFinal(c);
+  if (done !== !!$("#course-final")) {
+    // The final grade came in: the page has another order (once nothing is being typed).
+    if (!typingScores()) render({ animate: false });
+    return;
+  }
+  for (const input of view.querySelectorAll("input[data-part]")) {
+    if (input !== document.activeElement) input.value = show(storedOf(c, boxOf(input)));
+  }
+  // Above the boxes: not while one is being typed in, as that would move it.
+  if (!document.activeElement?.matches("#view input.num")) {
+    put($("#course-new"), h ? newCard(h.sem, h.s) : "");
+    put($("#hero-pull"), heroPull(c));
+  }
+  showResult(c);
+  put($("#hero-again"), heroAgain());
+  if (!h) {
+    for (const id of ["admitted", "attendance-head", "attendance", "marks", "in-hero"]) put($(`#${id}`), "");
+    return;
+  }
+  const g = gradesOf(h.s, h.sem);
+  if (done) {
+    put($("#pill"), gradePill(finalMark(g, passFail(h.s)), g.final));
+    put($("#course-final"), gradeCard("Final grade", g, { pf: passFail(h.s) }));
+  }
+  put($("#admitted"), done ? "" : admittedLine(g));
+  put($("#attendance-head"), `<h2 class="section-head">Attendance<span class="aside">${
+    hero.loading.has(h.sem.id) ? "Reading Hero…" : `From Hero ${ago(h.book.at)}`}</span></h2>`);
+  put($("#attendance"), attendanceCard(h.s));
+  hero.marksFor = { s: h.s, c };
+  paintMarks();
+  put($("#in-hero"), done ? "" : inHeroCard(c, g));
 }
 
+// Leaving a box: what's above it is brought up to date (see paintCourse), once
+// the tap that left it is over.
+document.addEventListener("focusout", (e) => e.target.matches("#view input.num") && setTimeout(paintCourse, 300));
+
+// A grade with the final exam score it needs; a tap tries that score.
+function tryChip(grade, need) {
+  const [value, cls, says] = needText(need);
+  return `<button class="nchip g-${family(grade.letter)}${cls}" data-letter="${grade.letter}" ${need ? `data-try="${need}"` : "disabled"}
+      aria-label="${grade.letter}, ${grade.min} or more in total: ${need ? `needs ${fmt(need)} on the final, tap to try` : says}">
+      <span>${grade.letter}</span><b>${value}</b><small>${grade.min}+ total</small></button>`;
+}
+
+// What the scores add up to: the predicted grade and the final each grade
+// needs. True when the letter changed.
 let lastLetter;
-function update(c) {
+function showResult(c) {
   const t = totalOf(c);
   const g = letterFor(t);
   const fam = `g-${family(g.letter)}`;
+  const moved = !!lastLetter && lastLetter !== g.letter;
+  lastLetter = g.letter;
   $("#r-badge").outerHTML = `<div id="r-badge" class="badge xl ${fam}">${g.letter}</div>`;
   $("#r-total").textContent = fmt(t);
   $("#r-points").textContent = points(g.points);
@@ -3039,12 +3193,18 @@ function update(c) {
     : n.need === null ? `<span>🔒</span><span>${n.next.letter} is out of reach, even with 100 on the final.</span>`
     : `<span>🎯</span><span>${n.next.letter} needs <b>${fmt(n.need)}</b> on the final.</span>`;
 
-  $("#needs").innerHTML = GRADES.filter((x) => x.letter !== "F").map((x) => needRow(c, x, g)).join("");
+  const needs = GRADES.filter((x) => x.letter !== "F").map((x) => [x, neededFor(c, x.min)]);
+  put($("#needs"), needs.map(([x, need]) => tryChip(x, need)).join(""));
+  for (const chip of $("#needs").children) chip.setAttribute("aria-current", hasScores(c) && chip.dataset.letter === g.letter);
+  $("#needs-note").textContent = [
+    needs.some(([, need]) => need === 0) ? "✓: any score will do." : "",
+    needs.some(([, need]) => need === null) ? "✕: out of reach, even with 100." : "",
+  ].filter(Boolean).join(" ");
 
-  $("#pill").innerHTML = `<span class="pill ${fam}${lastLetter && lastLetter !== g.letter ? " bump" : ""}"><b>${g.letter}</b>${fmt(t)}</span>`;
-  if (lastLetter && lastLetter !== g.letter) haptic.select();
-  lastLetter = g.letter;
-  save();
+  // At the top of the page: this grade, or Hero's final one (paintCourse).
+  if ($("#course-final")) $("#calc-sub").textContent = hasScores(c) ? `${fmt(t)} with ${fmt(scoresOf(c).final)} on the final` : "No scores added";
+  else $("#pill").innerHTML = `<span class="pill ${fam}${moved ? " bump" : ""}"><b>${g.letter}</b>${fmt(t)}</span>`;
+  return moved;
 }
 
 function confirmThen(text, fn) {
@@ -3078,20 +3238,18 @@ if (inTg) {
   }));
 }
 
-if (!cloud) fillFromHero(); // Hero's scores read on an earlier visit
+fillFromHero(); // Hero's scores read on an earlier visit
 for (const id of Object.keys(hero.cache.books)) baselineSeen(id);
 render({ animate: false });
 if (cloud) {
-  // The cloud copy first, so scores typed on another device aren't replaced
-  // by Hero's being filled in here.
-  pullCloud().then((newer) => {
+  sync.read = pullCloud().then((newer) => {
     sync.ready = true;
-    if (fillFromHero()) render({ animate: false });
+    if (!typingScores() && fillFromHero()) refreshPage();
     else if (newer) queueUpload(0);
   });
   setInterval(() => !document.hidden && sync.ready && !document.activeElement?.matches("input, select") && pullCloud(), 120e3);
 }
-if (hero.login && nav.tab !== "hero") loadHero(); // new marks show on the Hero tab's icon (the Hero tab reads it itself)
+if (hero.login && nav.tab !== "hero") loadHero({ ours: onCoursePage() }); // absences, and new marks on the Hero tab's icon (that tab reads Hero itself)
 if (device) restoreFromDevice();
 loadData().then((r) => {
   soonCount = dueSoon(r).length;
