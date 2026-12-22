@@ -132,5 +132,21 @@ test("planFinals: the lowest finals that reach a target GPA", () => {
   assert.equal(planFinals(COURSES, () => ({ midterm: 0, quiz: [0, 0, 0, 0, 0, 0], project: [0, 0, 0, 0], participation: 0, report: 0, bonus: 0 }), 4.5), null);
   assert.equal(planFinals([], valuesOf, 3), null);
 });
+
+test("planFinals: other subjects and finished courses count as they stand", () => {
+  const valuesOf = () => ({ midterm: 70 });
+  const [gt, em] = ["gt", "em"].map((id) => COURSES.find((c) => c.id === id));
+  const credits = gt.credits + em.credits;
+  // Nothing else: the same plan as without it.
+  assert.deepEqual(planFinals([gt, em], valuesOf, 3.5, 100, { points: 0, credits: 0 }), planFinals([gt, em], valuesOf, 3.5));
+  // An A+ in as many credits: the two courses only need a 2.5 for a GPA of 3.5.
+  const up = planFinals([gt, em], valuesOf, 3.5, 100, { points: 4.5 * credits, credits });
+  const alone = planFinals([gt, em], valuesOf, 2.5);
+  assert.deepEqual(up.picks, alone.picks);
+  assert.ok(Math.abs(up.gpa - (4.5 + alone.gpa) / 2) < 1e-9);
+  // A fail in as many credits: even an A+ in both gives 2.25.
+  assert.equal(planFinals([gt, em], valuesOf, 2.5, 100, { points: 0, credits }), null);
+  assert.ok(planFinals([gt, em], valuesOf, 2, 100, { points: 0, credits }).gpa >= 2);
+});
 const GRADE_MIN = { "A+": 93, A: 85, "B+": 75, B: 65, "C+": 60, C: 50, D: 40 };
 const POINTS = { "A+": 4.5, A: 4, "B+": 3.5, B: 3, "C+": 2.75, C: 2.5, D: 2 };
