@@ -20,7 +20,14 @@ export const GRADES = [
   { letter: "F", min: 0, points: 0 },
 ];
 
-export const letterFor = (total) => GRADES.find((g) => total >= g.min);
+// Totals are sums of fractions that a computer can't always hold exactly: one
+// that is 75 on paper can come out as 74.99999999999999. Being short by less
+// than this still counts as reaching a grade. (Marks have two decimals, so a
+// total that is really lower is always short by more.)
+const ROUNDING = 1e-9;
+const reaches = (total, min) => total >= min - ROUNDING;
+
+export const letterFor = (total) => GRADES.find((g) => reaches(total, g.min));
 
 export const findGrade = (text) =>
   GRADES.find((g) => g.letter !== "F" && g.letter === text.trim().toUpperCase().replace(/\s+/g, ""));
@@ -49,25 +56,33 @@ export function compute(midterm, final, bonus = 0) {
   };
 }
 
-// Lowest final score (rounded up to 0.01) that gives a course total >= target.
-// Returns { final: 0 } if the target is reached even with 0, or
-// { final: null, best } if even 100 is not enough.
+// The lowest final exam score, in steps of 0.01, whose total reaches `target`:
+// 0 if any score does, null if even 100 doesn't. `total` gives the total for a
+// final, and must not go down as the final goes up.
+export function lowestFinal(total, target) {
+  if (reaches(total(0), target)) return 0;
+  if (!reaches(total(100), target)) return null;
+  let lo = 0, hi = 10000; // hundredths: lo isn't enough, hi is
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (reaches(total(mid / 100), target)) hi = mid;
+    else lo = mid;
+  }
+  return hi / 100;
+}
+
+// The lowest final that gives a course total >= target (see lowestFinal):
+// { final }, with { atZero } when it's 0, or { final: null, best } if even 100
+// is not enough.
 export function requiredFinal(midterm, bonus = 0, target = PASS) {
   check("Midterm", midterm);
   check("Bonus", bonus);
   check("Target", target);
   const total = (f) => compute(midterm, f, bonus).courseTotal;
-  if (total(0) >= target) return { final: 0, atZero: total(0) };
-  if (total(100) < target) return { final: null, best: total(100) };
-  let lo = 0, hi = 100; // total() is increasing in the final score
-  for (let i = 0; i < 60; i++) {
-    const mid = (lo + hi) / 2;
-    if (total(mid) >= target) hi = mid;
-    else lo = mid;
-  }
-  let f = Math.ceil(hi * 100 - 1e-9) / 100;
-  if (total(f) < target) f = Math.min(100, f + 0.01);
-  return { final: f };
+  const final = lowestFinal(total, target);
+  if (final === 0) return { final, atZero: total(0) };
+  if (final === null) return { final, best: total(100) };
+  return { final };
 }
 
 const NUMBER = /^[+-]?(\d+([.,]\d*)?|[.,]\d+)%?$/;

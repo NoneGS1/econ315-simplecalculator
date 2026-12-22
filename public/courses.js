@@ -1,7 +1,7 @@
 // Fall 2026 courses and their grading, from the course syllabuses.
 // Used by the mini app (all calculations run on the student's device).
 
-import { GRADES, letterFor } from "./calc.js";
+import { GRADES, letterFor, lowestFinal } from "./calc.js";
 
 const drive = (id) => `https://drive.google.com/drive/folders/${id}?usp=sharing`;
 const sheet = (id) => `https://docs.google.com/spreadsheets/d/${id}/edit?usp=sharing`;
@@ -135,22 +135,10 @@ export function courseTotal(course, values = {}, final, ungraded = 100) {
   return total;
 }
 
-// Lowest final (rounded up to 0.01) that reaches `target`; 0 if any final
-// does, null if even 100 doesn't. courseTotal is increasing in the final.
-export function finalNeeded(course, values, target, ungraded = 100) {
-  const total = (f) => courseTotal(course, values, f, ungraded);
-  if (total(0) >= target) return 0;
-  if (total(100) < target) return null;
-  let lo = 0, hi = 100;
-  for (let i = 0; i < 60; i++) {
-    const mid = (lo + hi) / 2;
-    if (total(mid) >= target) hi = mid;
-    else lo = mid;
-  }
-  let f = Math.ceil(hi * 100 - 1e-9) / 100;
-  if (total(f) < target) f = Math.min(100, f + 0.01);
-  return f;
-}
+// Lowest final (in steps of 0.01) that reaches `target`; 0 if any final does,
+// null if even 100 doesn't.
+export const finalNeeded = (course, values, target, ungraded = 100) =>
+  lowestFinal((f) => courseTotal(course, values, f, ungraded), target);
 
 // Credit-weighted GPA from { courseId: total }.
 export function gpa(totals) {

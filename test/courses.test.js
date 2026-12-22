@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { compute } from "../public/calc.js";
+import { compute, letterFor, requiredFinal } from "../public/calc.js";
 import { COURSES, courseFor, courseTotal, finalNeeded, gpa, planFinals } from "../public/courses.js";
 
 const course = (id) => COURSES.find((c) => c.id === id);
@@ -46,6 +46,35 @@ test("final needed", () => {
   assert.equal(finalNeeded(course("em"), { midterm: 100 }, 40), 0);
   const f = finalNeeded(course("cp2"), { midterm: 70, quiz: [100, 40, 80, 90, 70, 60] }, 85);
   assert.equal(f, 100); // 45 + 0.4f >= 85
+});
+
+test("final needed: a round score that is exactly enough isn't 0.01 more, in the app or the bot", () => {
+  assert.equal(finalNeeded(course("gt"), { midterm: 78 }, 75), 73);
+  assert.equal(requiredFinal(78, 0, 75).final, 73);
+  // Game Theory without a bonus is 40% midterm + 60% final: every whole-number
+  // midterm and grade where the final needed is a whole number too.
+  let checked = 0;
+  for (let midterm = 0; midterm <= 100; midterm++) {
+    for (const min of Object.values(GRADE_MIN)) {
+      const need = (10 * min - 4 * midterm) / 6;
+      if (!Number.isInteger(need) || need <= 0 || need > 100) continue;
+      assert.equal(finalNeeded(course("gt"), { midterm }, min), need, `midterm ${midterm}, ${min}+`);
+      assert.equal(requiredFinal(midterm, 0, min).final, need, `/need, midterm ${midterm}, ${min}+`);
+      checked++;
+    }
+  }
+  assert.ok(checked > 150);
+  // Any other is still rounded up: 78.333… needs 78.34.
+  assert.equal(finalNeeded(course("gt"), { midterm: 70 }, 75), 78.34);
+  assert.equal(requiredFinal(70, 0, 75).final, 78.34);
+});
+
+test("a total that is exactly a grade's minimum gets that grade", () => {
+  // 26.4 + 19.8 + 38.8 = 85, which adds up to 84.99999999999999 on a computer.
+  const total = courseTotal(course("cp2"), { midterm: 88, quiz: [82, 51, 40, 68, 86, 43] }, 97);
+  assert.equal(letterFor(total).letter, "A");
+  assert.equal(gpa({ cp2: total }), 4);
+  assert.equal(letterFor(84.9999).letter, "B+"); // really lower
 });
 
 test("credit-weighted GPA", () => {
