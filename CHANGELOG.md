@@ -11,6 +11,7 @@ Newest first. Each entry links to its pull request.
   - **Absences on every course**: how many you have and how many are left, in amber when it's 2 or fewer and in red when there are none.
   - **Overall GPA**, at the top of the tab, opens the GPA chart and every semester. Tap a semester to see its courses right there.
 - **Your GPA counts all your subjects** ([#37](https://github.com/NoneGS1/econ315-simplecalculator/pull/37)): with Hero connected, the predicted GPA and the Finals planner also count your other subjects, such as languages, and the final grades that are in. Before, they counted only the five courses.
+- **Semesters without courses are left out** ([#38](https://github.com/NoneGS1/econ315-simplecalculator/pull/38)): the list on the GPA page no longer shows a semester with no courses in Hero, such as a summer.
 
 ### Added
 - **Connect Hero from the first screen** ([#37](https://github.com/NoneGS1/econ315-simplecalculator/pull/37)): the welcome card now offers to connect Hero, which fills in most of your scores. You can also skip it and type them in.
