@@ -16,7 +16,8 @@
 //                  {id, title, date, time} or {id, remove: true}.
 //   GET  /cal/<token>.ics  Their calendar feed (deadlines and exam rows), for
 //                  calendar apps. /cal/<token> hands Apple Calendar the webcal link.
-//   cron           Every 15 minutes: sends deadline reminders.
+//   cron           Every 15 minutes: sends deadline reminders, and again those
+//                  that couldn't be sent.
 //
 // Secret: BOT_TOKEN (from @BotFather). Variable: TIMEZONE (wrangler.toml).
 
@@ -28,6 +29,7 @@ import { editItem, reminderMessage } from "./deadlines.js";
 import { recheckSheets } from "./rooms.js";
 import { hashText, normGroup } from "./sheets.js";
 import { DeadlineStore } from "./store.js";
+import { DEFAULT_TZ } from "./time.js";
 import { appDataForUser, memberOf, validateInitData } from "./webapp.js";
 
 let cachedUsername;
@@ -43,7 +45,7 @@ async function webhookSecret(token) {
 // is a POST {method, args} that runs the DeadlineStore method. Sheets are read
 // in here too (linkSheet, recheckSheet), where there is more CPU time to spare.
 const STORE_METHODS = [
-  "add", "setTopic", "upcoming", "allUpcoming", "remove", "takeDue",
+  "add", "setTopic", "upcoming", "allUpcoming", "remove", "takeDue", "remindAgain",
   "linkSheet", "claimRecheck", "recheckSheet", "sheetFailed", "sheetsAll", "sheetsIn", "removeSheet",
   "entriesFor", "groupsIn", "getMeta", "setMeta", "knownChats",
   "calendarLink", "calendarUpdate", "calendarOff", "calendarByToken",
@@ -51,8 +53,8 @@ const STORE_METHODS = [
 ];
 
 export class Store {
-  constructor(state) {
-    this.db = new DeadlineStore(state.storage.sql);
+  constructor(state, env) {
+    this.db = new DeadlineStore(state.storage.sql, tzOf(env));
   }
 
   async fetch(request) {
@@ -80,7 +82,7 @@ function storeClient(env) {
   return Object.fromEntries(STORE_METHODS.map((m) => [m, (...args) => call(m, ...args)]));
 }
 
-const tzOf = (env) => env.TIMEZONE || "Asia/Tashkent";
+const tzOf = (env) => env?.TIMEZONE || DEFAULT_TZ;
 
 // The command menu and the app's menu button, as this version of the code has
 // them. When a deploy changes them, the first request afterwards registers them
@@ -293,12 +295,15 @@ export default {
     const due = await store.takeDue(Date.now());
     if (!due.length) return;
     const username = await botUsername(api).catch(() => null); // only needed for the button
+    const failed = [];
     for (const d of due) {
       try {
         await api("sendMessage", reminderMessage(d, tzOf(env), username));
       } catch (e) {
-        console.error(`reminder #${d.id}: ${e.message}`);
+        console.error(`reminder #${d.id}, to be tried again: ${e.message}`);
+        failed.push({ id: d.id, stage: d.stage });
       }
     }
+    if (failed.length) await store.remindAgain(failed);
   },
 };

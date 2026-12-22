@@ -5,6 +5,7 @@
 import { InputError } from "../public/calc.js";
 import { newToken } from "./calendar.js";
 import { hashText, readSheet } from "./sheets.js";
+import { DEFAULT_TZ, dueIn, zonedParts, zonedToUtc } from "./time.js";
 
 // A sheet is downloaded again at most this often, however many people tap Recheck.
 export const RECHECK_GAP = 2 * 60e3;
@@ -15,19 +16,20 @@ export const NOTICE_GAP = 2 * 3600e3;
 const SHOW_AFTER_START = 3 * 3600e3;
 const MAX_ENTRIES = 8000;
 
-// Reminders go out this long before the deadline, in this order.
-export const REMINDER_OFFSETS = [
-  { ms: 3 * 24 * 3600e3, label: "in 3 days" },
-  { ms: 24 * 3600e3, label: "tomorrow" },
-  { ms: 3 * 3600e3, label: "in 3 hours" },
-];
-
-// Index of the next reminder that has not yet become due at `now`.
-export function nextStage(due, now) {
-  let stage = 0;
-  while (stage < REMINDER_OFFSETS.length && due - REMINDER_OFFSETS[stage].ms <= now) stage++;
-  return stage;
+// When a deadline's reminders go out: 3 days before, the day before, and 3
+// hours before. The first two go out at the deadline's own time of day, but by
+// 20:00: most deadlines are at 23:59, and the first run after that is past
+// midnight, when "tomorrow" is already today.
+const REMINDERS = 3;
+const REMIND_BY = 20; // o'clock
+export function reminderTimes(due, tz) {
+  const { y, mo, d, h, mi } = zonedParts(tz, due);
+  const daysBefore = (n) => (h < REMIND_BY ? zonedToUtc(tz, y, mo, d - n, h, mi) : zonedToUtc(tz, y, mo, d - n, REMIND_BY, 0));
+  return [daysBefore(3), daysBefore(1), due - 3 * 3600e3];
 }
+
+// How many of a deadline's reminders have come due at `now`.
+export const nextStage = (due, now, tz) => reminderTimes(due, tz).filter((t) => t <= now).length;
 
 // An announcement with a time stays in the app this long after it starts (a
 // make-up class that is on right now still shows).
@@ -93,8 +95,10 @@ const sheetSummary = (s, read) => ({
 });
 
 export class DeadlineStore {
-  constructor(sql) {
+  // tz: the group's time zone, for when reminders go out.
+  constructor(sql, tz = DEFAULT_TZ) {
     this.sql = sql;
+    this.tz = tz;
     this.rows(`CREATE TABLE IF NOT EXISTS deadlines (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       chat_id INTEGER NOT NULL,
@@ -264,7 +268,7 @@ export class DeadlineStore {
     // Reminders whose time has already passed are skipped, not sent at once.
     const [row] = this.rows(
       "INSERT INTO deadlines (chat_id, thread_id, title, due, stage, created_by, kind, all_day) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
-      chatId, threadId, title, due, event ? REMINDER_OFFSETS.length : nextStage(due, now), createdBy,
+      chatId, threadId, title, due, event ? REMINDERS : nextStage(due, now, this.tz), createdBy,
       event ? "event" : "deadline", event && allDay ? 1 : 0,
     );
     return row.id;
@@ -304,7 +308,7 @@ export class DeadlineStore {
     if (!row) return null;
     const event = row.kind === "event";
     this.rows("UPDATE deadlines SET title = ?, due = ?, all_day = ?, stage = ? WHERE id = ?",
-      title, due, event && allDay ? 1 : 0, event ? row.stage : nextStage(due, now), id);
+      title, due, event && allDay ? 1 : 0, event ? row.stage : nextStage(due, now, this.tz), id);
     return this.item(id);
   }
 
@@ -313,20 +317,29 @@ export class DeadlineStore {
   }
 
   // Reminders to send now. Each deadline gets at most one (the latest due
-  // stage) per run, and is marked so it is never sent twice.
+  // stage) per run, and is marked so it is never sent twice. One that couldn't
+  // be sent goes back with remindAgain.
   takeDue(now = Date.now()) {
     const out = [];
-    const open = this.rows("SELECT * FROM deadlines WHERE kind = 'deadline' AND due > ? AND stage < ?", now, REMINDER_OFFSETS.length);
+    const open = this.rows("SELECT * FROM deadlines WHERE kind = 'deadline' AND due > ? AND stage < ?", now, REMINDERS);
     for (const d of open) {
-      const stage = nextStage(d.due, now);
+      const stage = nextStage(d.due, now, this.tz);
       if (stage > d.stage) {
         this.rows("UPDATE deadlines SET stage = ? WHERE id = ?", stage, d.id);
-        out.push({ ...d, label: REMINDER_OFFSETS[stage - 1].label });
+        out.push({ ...d, label: dueIn(this.tz, d.due, now) });
       }
     }
     // Forget deadlines that ended more than a week ago.
     this.rows("DELETE FROM deadlines WHERE due < ?", now - 7 * 24 * 3600e3);
     return out;
+  }
+
+  // Puts back reminders (as takeDue gave them) that couldn't be sent. The next
+  // run tries them again, until the deadline has passed.
+  remindAgain(reminders) {
+    for (const { id, stage } of reminders) {
+      this.rows("UPDATE deadlines SET stage = ? WHERE id = ? AND stage > ?", stage, id, stage);
+    }
   }
 
   // ---- sheets ----

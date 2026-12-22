@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { InputError } from "../public/calc.js";
 import { handleUpdate } from "../src/bot.js";
 import { editItem, reminderMessage } from "../src/deadlines.js";
-import { Store } from "../src/index.js";
+import worker, { Store } from "../src/index.js";
 import { DeadlineStore } from "../src/store.js";
 import { parseDeadline } from "../src/time.js";
 
@@ -39,7 +39,7 @@ test("reminders: 3 days, 1 day, 3 hours, each once", () => {
   const r1 = s.takeDue(due - 3 * D + 60e3);
   assert.deepEqual(r1.map((r) => [r.title, r.label, r.thread_id]), [["HW3", "in 3 days", 7]]);
   assert.equal(s.takeDue(due - 3 * D + 120e3).length, 0); // not twice
-  assert.deepEqual(s.takeDue(due - 2 * H).map((r) => r.label), ["in 3 hours"]); // missed "tomorrow" is skipped
+  assert.deepEqual(s.takeDue(due - 2 * H).map((r) => r.label), ["in 2 hours"]); // an hour late; missed "tomorrow" is skipped
   assert.equal(s.takeDue(due - H).length, 0);
 });
 
@@ -48,6 +48,81 @@ test("a deadline added 2 days ahead skips the 3-day reminder", () => {
   s.add({ chatId: -1, title: "Quiz", due: NOW + 2 * D, now: NOW });
   assert.equal(s.takeDue(NOW + 60e3).length, 0);
   assert.deepEqual(s.takeDue(NOW + D + 60e3).map((r) => r.label), ["tomorrow"]);
+});
+
+// The reminders a deadline gets when they're checked every 15 minutes, as the
+// cron trigger does: "25 Dec 20:00 in 3 days".
+function remindersFor(due, tz = TZ, from = due - 6 * D) {
+  const s = new DeadlineStore(sqlite(), tz);
+  s.add({ chatId: -1, title: "HW", due, now: due - 9 * D });
+  const local = new Intl.DateTimeFormat("en-GB", { timeZone: tz, day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const sent = [];
+  for (let t = Math.ceil(from / (15 * 60e3)) * 15 * 60e3; t < due; t += 15 * 60e3) {
+    for (const r of s.takeDue(t)) sent.push(`${local.format(t).replace(",", "")} ${r.label}`);
+  }
+  return sent;
+}
+
+test("\"tomorrow\" is said on the day before, also for a deadline just before midnight", () => {
+  const { due } = parseDeadline("28.12 Game Theory HW4", TZ, NOW); // no time: 23:59
+  assert.deepEqual(remindersFor(due), ["25 Dec 20:00 in 3 days", "27 Dec 20:00 tomorrow", "28 Dec 21:00 in 3 hours"]);
+  // Any other time of day: at that time, but by 20:00.
+  const at = (time) => remindersFor(Date.parse(`2026-12-28T${time}:00+05:00`));
+  assert.deepEqual(at("18:00"), ["25 Dec 18:00 in 3 days", "27 Dec 18:00 tomorrow", "28 Dec 15:00 in 3 hours"]);
+  assert.deepEqual(at("22:30"), ["25 Dec 20:00 in 3 days", "27 Dec 20:00 tomorrow", "28 Dec 19:30 in 3 hours"]);
+  assert.deepEqual(at("00:00"), ["25 Dec 00:00 in 3 days", "27 Dec 00:00 tomorrow", "27 Dec 21:00 in 3 hours"]);
+  // By the group's clock, across a clock change and a new year.
+  assert.deepEqual(remindersFor(Date.parse("2026-10-26T23:59:00Z"), "Europe/London"),
+    ["23 Oct 20:00 in 3 days", "25 Oct 20:00 tomorrow", "26 Oct 21:00 in 3 hours"]);
+  assert.deepEqual(remindersFor(Date.parse("2027-01-01T23:59:00+05:00")), ["29 Dec 20:00 in 3 days", "31 Dec 20:00 tomorrow", "1 Jan 21:00 in 3 hours"]);
+});
+
+test("a late reminder says what is true when it's sent", () => {
+  const due = Date.parse("2026-12-28T23:59:00+05:00");
+  const first = (local) => remindersFor(due, TZ, Date.parse(`${local}:00+05:00`))[0];
+  assert.equal(first("2026-12-26T00:00"), "26 Dec 00:00 in 2 days");
+  assert.equal(first("2026-12-28T00:00"), "28 Dec 00:00 today");
+  assert.equal(first("2026-12-28T22:45"), "28 Dec 22:45 in 1 hour");
+  assert.equal(first("2026-12-28T23:15"), "28 Dec 23:15 in 44 minutes");
+});
+
+test("a reminder Telegram didn't take is sent on the next run, and only that one", async (t) => {
+  const obj = new Store({ storage: { sql: sqlite() } });
+  const env = {
+    BOT_TOKEN: "123456:TEST-token", TIMEZONE: TZ,
+    STORE: { idFromName: () => "main", get: () => ({ fetch: (url, init) => obj.fetch(new Request(url, init)) }) },
+  };
+  const due = Date.now() + 3 * H - 60e3; // the last reminder is due now
+  for (const title of ["HW3", "Quiz 6"]) obj.db.add({ chatId: -100, title, due, now: due - 4 * H });
+  const sent = [];
+  let down = true;
+  t.mock.method(console, "error", () => {});
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (!String(url).endsWith("/sendMessage")) return Response.json({ ok: true, result: { username: "Econ315Bot" } });
+    const { text } = JSON.parse(init.body);
+    if (down && text.includes("HW3")) return Response.json({ ok: false, description: "Bad Gateway" }, { status: 502 });
+    sent.push(/<b>(.+)<\/b> is due (.+)/.exec(text).slice(1));
+    return Response.json({ ok: true, result: { message_id: 1 } });
+  });
+  await worker.scheduled({}, env);
+  assert.deepEqual(sent, [["Quiz 6", "in 3 hours"]]);
+  await worker.scheduled({}, env); // still down
+  assert.equal(sent.length, 1);
+  down = false;
+  await worker.scheduled({}, env);
+  await worker.scheduled({}, env);
+  assert.deepEqual(sent, [["Quiz 6", "in 3 hours"], ["HW3", "in 3 hours"]]); // once each
+});
+
+test("a reminder that couldn't be sent isn't put back over an edit", () => {
+  const s = new DeadlineStore(sqlite());
+  const due = NOW + 5 * D;
+  const id = s.add({ chatId: -1, title: "HW", due, now: NOW });
+  const failed = s.takeDue(due - 3 * D);
+  s.editItem(id, { title: "HW", due: due + 7 * D }, due - 3 * D); // an admin moved it meanwhile
+  s.remindAgain(failed);
+  assert.equal(s.takeDue(due - 3 * D + 60e3).length, 0); // nothing to say until 3 days before the new time
+  assert.deepEqual(s.takeDue(due + 4 * D).map((r) => r.label), ["in 3 days"]);
 });
 
 test("list and remove are per group", () => {
@@ -346,7 +421,7 @@ test("editing a deadline restarts its reminders; checks on who and what", async 
   const ctx = { api, store, tz: TZ, userId: 42, username: null, now: NOW, isGroupAdmin: async () => true };
   assert.equal((await editItem({ id, title: "HW", date: "2026-12-04", time: "" }, ctx)).status, 200); // 23:59, 10 days ahead
   assert.equal(store.item(id).due, Date.parse("2026-12-04T18:59:00Z"));
-  assert.deepEqual(store.takeDue(Date.parse("2026-12-01T19:00:00Z")).map((r) => r.label), ["in 3 days"]);
+  assert.deepEqual(store.takeDue(Date.parse("2026-12-01T15:00:00Z")).map((r) => r.label), ["in 3 days"]); // 20:00, 3 days before
   assert.match(calls.find(([m]) => m === "sendMessage")[1].text, /^✏️ <b>New deadline time<\/b>/);
   assert.ok(!calls.some(([m]) => m === "editMessageText")); // no post known
 
