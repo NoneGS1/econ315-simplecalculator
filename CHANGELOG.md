@@ -3,6 +3,15 @@
 All notable changes to the Economics & Data Science, Class of 2028 helper bot.
 Newest first. Each entry links to its pull request.
 
+## 2026-12-22
+
+### Fixed
+- **"Due tomorrow" on the right day**: for deadlines late in the evening (23:59 when no time is given), the bot's reminders came just after midnight, so "due tomorrow" was posted on the day it was due. The 3-day and 1-day reminders now come by 20:00.
+- **No more lost reminders**: when Telegram doesn't take a reminder, the bot tries again every 15 minutes until the deadline. A late reminder says how long is really left, such as "today" or "in 2 hours".
+- **Groups are kept apart**: when a group admin says what a Hero mark counts as, it now changes only for that admin's groups. Before, an admin of any group with the bot could change it for everyone, and a very long list of deadlines in one group could push another group's deadlines out of the app.
+- **One countdown per exam**: the days left next to an exam or deadline are now the same number as in its big countdown. Before, one could say 14 days and the other 13.
+- **No extra 0.01 on the final you need**: when a round score is exactly enough, the app and the bot now say so (73, not 73.01). A total that is exactly a grade's minimum always gets that grade.
+
 ## 2026-12-19
 
 ### Added
