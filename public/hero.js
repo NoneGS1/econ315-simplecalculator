@@ -399,6 +399,10 @@ export function holdEarlyFinal(g, open) {
   return { ...g, final: null, passed: null, early: g.final };
 }
 
+// How close a course is to its absence limit: "ok", "warn" (2 or fewer left),
+// "bad" (none left), or "none" when Hero gives no limit.
+export const absenceLevel = (left) => (left === null ? "none" : left <= 0 ? "bad" : left <= 2 ? "warn" : "ok");
+
 // The admission rating to work from: Hero's, or until Hero sets it, the
 // average of the period ratings so far (estimated: true). Null when there's
 // neither, or the semester doesn't use ratings.
@@ -473,13 +477,6 @@ export function gpaMark(g, estimate = false) {
   return [...g.periods].reverse().find((p) => p.average !== null)?.average ?? null;
 }
 
-// The GPA of some courses: the credit-weighted average of their grade points.
-// Courses count with their final grade, or with `estimate`, gpaMark's estimate
-// until it's in (`estimated` of them); `markOf` gives each course's mark
-// instead. When Hero gives credits, courses without credits don't count
-// (`skipped`); when it gives none at all, every course counts the same
-// (`weighted` false, `credits` null). Null when no course counts. Leave
-// pass/fail courses out before.
 // The overall GPA if the semester going on now ends with `gpa`: the GPA of
 // the semesters that are over (`overall`, from gpaOf) and this one, weighted
 // by credits (or by courses, when Hero sent no credits). `now` is gpaOf of
@@ -492,21 +489,37 @@ export function overallWith(overall, now, gpa) {
   return (overall.gpa * before + gpa * added) / (before + added);
 }
 
-export function gpaOf(subjects, creditsOf = () => null, { estimate = false, markOf = (s) => gpaMark(s.grades, estimate) } = {}) {
-  const marked = list(subjects)
-    .map((s) => ({ mark: num(markOf(s)), credits: creditsOf(s), estimated: s.grades.final === null }))
-    .filter((x) => x.mark !== null);
+// The courses that count in a GPA, each with its `mark` and `weight`: with
+// their final grade, or with `estimate`, gpaMark's estimate until it's in;
+// `markOf` gives each course's mark instead. When Hero gives credits, they are
+// the weight and courses without credits don't count (`skipped`); when it
+// gives none at all, every course weighs the same (`weighted` false). Leave
+// pass/fail courses out before.
+export function gpaItems(subjects, creditsOf = () => null, { estimate = false, markOf = (s) => gpaMark(s.grades, estimate) } = {}) {
+  const marked = list(subjects).map((s) => ({ s, mark: num(markOf(s)), credits: creditsOf(s) })).filter((x) => x.mark !== null);
   const weighted = marked.some((x) => x.credits !== null);
   const counted = weighted ? marked.filter((x) => x.credits !== null) : marked;
-  if (!counted.length) return null;
-  const weight = (x) => (weighted ? x.credits : 1);
-  const total = counted.reduce((sum, x) => sum + weight(x), 0);
   return {
-    gpa: counted.reduce((sum, x) => sum + gradePoints(x.mark) * weight(x), 0) / total,
-    credits: weighted ? total : null,
-    courses: counted.length,
-    estimated: counted.filter((x) => x.estimated).length,
+    items: counted.map(({ s, mark, credits }) => ({ s, mark, weight: weighted ? credits : 1 })),
     skipped: marked.length - counted.length,
+    weighted,
+  };
+}
+
+// The GPA of some courses: the average of their grade points by weight (see
+// gpaItems, which takes the same arguments). `credits` is null when Hero gave
+// none, and `estimated` is how many have no final grade yet. Null when no
+// course counts.
+export function gpaOf(subjects, creditsOf, options) {
+  const { items, skipped, weighted } = gpaItems(subjects, creditsOf, options);
+  if (!items.length) return null;
+  const total = items.reduce((sum, x) => sum + x.weight, 0);
+  return {
+    gpa: items.reduce((sum, x) => sum + gradePoints(x.mark) * x.weight, 0) / total,
+    credits: weighted ? total : null,
+    courses: items.length,
+    estimated: items.filter((x) => x.s.grades.final === null).length,
+    skipped,
     weighted,
   };
 }

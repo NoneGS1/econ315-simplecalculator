@@ -157,10 +157,12 @@ export { GRADES, letterFor };
 // in these courses, with their scores so far (`valuesOf(course)`). It tries
 // every letter grade in every course (F is never planned) and keeps the plan
 // whose hardest final is lowest, then the one with the lowest finals in all.
-// A course that can't be passed even with 100 counts as F. null when even
-// 100 on every final doesn't reach the target. picks: [{ course, letter,
+// A course that can't be passed even with 100 counts as F. `rest` is what else
+// counts in the GPA and stays as it is ({ points, credits }: grade points times
+// credits, and the credits), such as courses whose final grade is in. null when
+// even 100 on every final doesn't reach the target. picks: [{ course, letter,
 // points, need }], need 0 when any score will do.
-export function planFinals(courses, valuesOf, target, ungraded = 100) {
+export function planFinals(courses, valuesOf, target, ungraded = 100, rest = { points: 0, credits: 0 }) {
   if (!courses.length) return null;
   const options = courses.map((c) => {
     const ok = GRADES.filter((g) => g.letter !== "F")
@@ -168,7 +170,7 @@ export function planFinals(courses, valuesOf, target, ungraded = 100) {
       .filter((o) => o.need !== null);
     return ok.length ? ok : [{ letter: "F", points: 0, need: null }];
   });
-  const credits = courses.reduce((s, c) => s + c.credits, 0);
+  const credits = courses.reduce((s, c) => s + c.credits, rest.credits);
   const picks = [];
   let best = null;
   const EPS = 1e-9;
@@ -186,6 +188,6 @@ export function planFinals(courses, valuesOf, target, ungraded = 100) {
       picks[i] = o;
       walk(i + 1, points + o.points * courses[i].credits, Math.max(hardest, o.need ?? 0), sum + (o.need ?? 0));
     }
-  })(0, 0, 0, 0);
+  })(0, rest.points, 0, 0);
   return best && { gpa: best.gpa, hardest: best.hardest, picks: courses.map((course, i) => ({ course, ...best.picks[i] })) };
 }

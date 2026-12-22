@@ -5,8 +5,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  HERO_API, HeroError, admissionOf, columnsOf, creditLookup, currentSemester, dataLayout, examNeeded, finalFrom, gpaMark,
-  gpaOf, gradePoints, heroCredits, isLabelled, lessonKey, lessonPart, overallWith, heroAttend, heroGradebook, heroLogin, heroProfile, heroScores, heroSemesters, heroSubjectInfo, holdEarlyFinal, isAttendanceQr, isPassFail, readAttendance, nameKey,
+  HERO_API, HeroError, absenceLevel, admissionOf, columnsOf, creditLookup, currentSemester, dataLayout, examNeeded, finalFrom, gpaMark,
+  gpaItems, gpaOf, gradePoints, heroCredits, isLabelled, lessonKey, lessonPart, overallWith, heroAttend, heroGradebook, heroLogin, heroProfile, heroScores, heroSemesters, heroSubjectInfo, holdEarlyFinal, isAttendanceQr, isPassFail, readAttendance, nameKey,
   passNeeded, passedOf, readCredits, readGradebook, readProfile, readSubjectInfo, semesterList, semesterOpen, termOf,
 } from "../public/hero.js";
 import { COURSES, GRADES } from "../public/courses.js";
@@ -451,6 +451,10 @@ test("holdEarlyFinal: while the semester is going on, a final grade counts once 
   assert.equal(gpaMark(holdEarlyFinal(before, true), true), 70);
 });
 
+test("absenceLevel: a warning from 2 absences left, and none left or over the limit is worse", () => {
+  assert.deepEqual([null, 8, 3, 2, 1, 0, -1].map(absenceLevel), ["none", "ok", "ok", "warn", "warn", "bad", "bad"]);
+});
+
 test("gpaOf: credit-weighted, on the university's 4.5 scale", () => {
   assert.deepEqual(GRADES.map((g) => gradePoints(g.min)), [4.5, 4, 3.5, 3, 2.75, 2.5, 2, 0]);
   const course = (id, g) => ({ id, name: `Course ${id}`, grades: grades(g) });
@@ -471,6 +475,21 @@ test("gpaOf: credit-weighted, on the university's 4.5 scale", () => {
   assert.deepEqual(gpaOf(open, creditsOf, { markOf: (s) => s.grades.final ?? 80 }),
     { gpa: (4.5 * 8 + 3.5 * 6) / 14, credits: 14, courses: 2, estimated: 1, skipped: 1, weighted: true });
   assert.equal(gpaOf(open, creditsOf, { markOf: () => null }), null);
+});
+
+test("gpaItems: which courses count, with their marks and weights, as gpaOf counts them", () => {
+  const course = (id, g) => ({ id, name: `Course ${id}`, grades: grades(g) });
+  const [a, b, c, d] = [course(1, { final: 93 }), course(2, { admission: 76 }), course(3, { final: 70 }), course(4, {})];
+  const creditsOf = (s) => ({ 1: 8, 2: 6, 4: 6 })[s.id] ?? null;
+  // c has no credits and d no mark.
+  const { items, skipped, weighted } = gpaItems([a, b, c, d], creditsOf, { estimate: true });
+  assert.deepEqual(items, [{ s: a, mark: 93, weight: 8 }, { s: b, mark: 76, weight: 6 }]);
+  assert.deepEqual([skipped, weighted], [1, true]);
+  const points = items.reduce((sum, x) => sum + gradePoints(x.mark) * x.weight, 0);
+  assert.equal(points / 14, gpaOf([a, b, c, d], creditsOf, { estimate: true }).gpa);
+  // No credits from Hero at all: every course weighs the same.
+  assert.deepEqual(gpaItems([a, b, c]), { items: [{ s: a, mark: 93, weight: 1 }, { s: c, mark: 70, weight: 1 }], skipped: 0, weighted: false });
+  assert.deepEqual(gpaItems([]), { items: [], skipped: 0, weighted: false });
 });
 
 test("heroCredits asks Hero for the subject list with the token", async () => {

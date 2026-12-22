@@ -54,7 +54,7 @@ test("only deadlines from groups the user is in", async () => {
   assert.equal(topicLink(-1003803621408, null), "https://t.me/c/3803621408");
 });
 
-test("membership is asked only about groups, and the Hero tab is for everyone (no flag)", async () => {
+test("membership is asked only about groups, and Hero is for everyone (no flag)", async () => {
   const db = new DatabaseSync(":memory:");
   const store = new DeadlineStore({ exec: (q, ...p) => { const r = db.prepare(q).all(...p); return { toArray: () => r }; } });
   store.setTopic(-1001, 7, "Game Theory"); // the bot knows the group only from a topic: no deadlines, no sheets
