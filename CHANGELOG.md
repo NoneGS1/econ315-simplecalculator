@@ -5,7 +5,18 @@ Newest first. Each entry links to its pull request.
 
 ## 2026-12-22
 
+### Changed
+- **Hero is now part of the Grades tab** ([#37](https://github.com/NoneGS1/econ315-simplecalculator/pull/37)): the Grades and Hero tabs showed nearly the same list of courses, so now there's one. Without Hero, it's the calculator it always was: type your scores and see the grades they predict, the final you need and your GPA. If you connect Hero, the same tab also shows your absences, new marks, other subjects and overall GPA, and scans attendance codes.
+  - **One page per course**: your scores, the predicted grade and the final you need, then your attendance and marks from Hero. Before, each course had two pages. Once Hero has the final grade, it comes first and the prediction folds away.
+  - **Absences on every course**: how many you have and how many are left, in amber when it's 2 or fewer and in red when there are none.
+  - **Overall GPA**, at the top of the tab, opens the GPA chart and every semester. Tap a semester to see its courses right there.
+- **Your GPA counts all your subjects** ([#37](https://github.com/NoneGS1/econ315-simplecalculator/pull/37)): with Hero connected, the predicted GPA and the Finals planner also count your other subjects, such as languages, and the final grades that are in. Before, they counted only the five courses.
+
+### Added
+- **Connect Hero from the first screen** ([#37](https://github.com/NoneGS1/econ315-simplecalculator/pull/37)): the welcome card now offers to connect Hero, which fills in most of your scores. You can also skip it and type them in.
+
 ### Fixed
+- **Newer scores are no longer replaced** ([#37](https://github.com/NoneGS1/econ315-simplecalculator/pull/37)): opening the app straight on a course, from one of the bot's buttons, could put the phone's older scores over newer ones typed on another device. Now only a change you make is saved.
 - **"Due tomorrow" on the right day** ([#36](https://github.com/NoneGS1/econ315-simplecalculator/pull/36)): for deadlines late in the evening (23:59 when no time is given), the bot's reminders came just after midnight, so "due tomorrow" was posted on the day it was due. The 3-day and 1-day reminders now come by 20:00.
 - **No more lost reminders** ([#36](https://github.com/NoneGS1/econ315-simplecalculator/pull/36)): when Telegram doesn't take a reminder, the bot tries again every 15 minutes until the deadline. A late reminder says how long is really left, such as "today" or "in 2 hours".
 - **Groups are kept apart** ([#36](https://github.com/NoneGS1/econ315-simplecalculator/pull/36)): when a group admin says what a Hero mark counts as, it now changes only for that admin's groups. Before, an admin of any group with the bot could change it for everyone, and a very long list of deadlines in one group could push another group's deadlines out of the app.
