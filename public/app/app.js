@@ -1183,14 +1183,23 @@ function gpaPlot(points) {
 // Every semester that has started, newest first: its GPA (the chart's numbers)
 // and, once it's opened, its courses.
 const startedSemesters = () => hero.cache.semesters.filter((s) => s.start === null || s.start * 1000 <= Date.now() || s === nowSemester());
+// One without courses (a summer, say) isn't shown. Whether it has any is known
+// once it's read, so its row comes in then, or when semesters couldn't be read.
+const isListed = (sem) => {
+  const book = hero.cache.books[sem.id];
+  return book ? book.subjects.length > 0 : !!hero.error || hero.historyError || hero.openSems.has(sem.id);
+};
 function paintSemesters(points) {
   const sems = startedSemesters();
   const box = $("#sems");
   put(box, !sems.length ? "" : `<h2 class="section-head">Semesters<span class="aside">Tap one to see its courses</span></h2>
     <section class="card list badges hsems">${sems.map((s) => `<details class="fold" data-sem="${esc(s.id)}"><summary class="row"></summary><div class="fold-body"></div></details>`).join("")}</section>`);
+  box.hidden = !sems.some(isListed);
   for (const d of box.querySelectorAll("details")) {
     const sem = sems.find((s) => s.id === d.dataset.sem);
     const row = d.querySelector("summary");
+    d.hidden = !isListed(sem);
+    if (d.hidden) continue;
     if (!painted.has(row)) d.open = hero.openSems.has(sem.id); // just drawn: open as it was left
     put(row, semesterRow(sem, points));
     put(d.querySelector(".fold-body"), semesterCourses(sem));
@@ -1202,15 +1211,14 @@ function semesterRow(sem, points) {
   const book = hero.cache.books[sem.id];
   const about = p ? pointRow(p)
     : hero.loading.has(sem.id) ? "Reading Hero…"
-      : !book ? "Not read yet"
-        : book.subjects.length ? `${pluralize(book.subjects.length, "course")} · no GPA yet` : "No courses";
+      : book ? `${pluralize(book.subjects.length, "course")} · no GPA yet` : "Not read yet";
   return `<div class="body"><div class="t">${esc(semName(sem))}</div><div class="s">${about}</div></div>
       ${p ? `<div class="gp"><b>${gpaText(p.gpa)}</b>${i ? deltaTag(p.gpa, points[i - 1].gpa) : ""}</div>` : ""}${chevron}`;
 }
 function semesterCourses(sem) {
   const book = hero.cache.books[sem.id];
   if (book?.subjects.length) return book.subjects.map((s) => courseRow(pageOf(s), { sem, book, s })).join("");
-  return `<p class="hero-none">${hero.loading.has(sem.id) ? "Reading Hero…" : book ? "Hero has no courses for you in this semester." : "Couldn't be read yet. Refresh to try again."}</p>`;
+  return `<p class="hero-none">${hero.loading.has(sem.id) ? "Reading Hero…" : "Couldn't be read yet. Refresh to try again."}</p>`;
 }
 document.addEventListener("toggle", (e) => {
   const id = e.target.dataset?.sem;

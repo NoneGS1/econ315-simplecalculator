@@ -404,7 +404,7 @@ button { font: inherit; color: inherit; }
 .gpa-tip b { font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .gpa-tip span { font-size: 13px; font-weight: 500; }
 .gpa-tip small { color: var(--hint); font-size: 12px; }
-.hsems details + details > summary::before { content: ""; position: absolute; top: 0; right: 0; left: 16px;
+.hsems details:not([hidden]) ~ details > summary::before { content: ""; position: absolute; top: 0; right: 0; left: 16px;
   border-top: .5px solid var(--sep); }
 .delta i { margin-right: 3px; font-size: 9px; font-style: normal; vertical-align: 1px; }
 .delta.up i { color: var(--g-a); }
