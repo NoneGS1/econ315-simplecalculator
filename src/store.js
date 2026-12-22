@@ -173,15 +173,32 @@ export class DeadlineStore {
     this.rows("CREATE INDEX IF NOT EXISTS entries_by_group ON entries (grp)");
     // Small settings, e.g. which version of the command menu Telegram has.
     this.rows("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)");
-    // What marked lessons in Hero count as (see markParts).
-    this.rows(`CREATE TABLE IF NOT EXISTS mark_parts (
+    // What marked lessons in Hero count as (see markParts), for each group.
+    this.rows(`CREATE TABLE IF NOT EXISTS group_mark_parts (
+      chat_id INTEGER NOT NULL,
       course TEXT NOT NULL,
       lesson TEXT NOT NULL,
       part TEXT NOT NULL,
       set_by INTEGER,
       set_at INTEGER,
-      PRIMARY KEY (course, lesson)
+      PRIMARY KEY (chat_id, course, lesson)
     )`);
+    // They used to be kept once, for every group (the mark_parts table). The
+    // groups the bot is in get a copy each, one time only.
+    if (!this.getMeta("mark_parts_by_group")) {
+      try {
+        for (const chatId of this.knownChats()) {
+          this.rows(
+            `INSERT OR IGNORE INTO group_mark_parts (chat_id, course, lesson, part, set_by, set_at)
+             SELECT ?, course, lesson, part, set_by, set_at FROM mark_parts`,
+            chatId,
+          );
+        }
+      } catch {
+        // a new database, without that table
+      }
+      this.setMeta("mark_parts_by_group", "1");
+    }
     // Calendar feeds (/cal/<token>.ics), one per Telegram user who asked for
     // one in the app, with the student ID or group the app last sent, so the
     // feed can include their exams.
@@ -195,21 +212,29 @@ export class DeadlineStore {
     )`);
   }
 
-  // What a course's marked lessons in Hero count as, set by group admins in
-  // the app: { course, lesson, part }. `lesson` is the lesson's name in
-  // lower case ("lecture № 27"); `part` a part key of the course, or "none".
-  markParts() {
-    return this.rows("SELECT course, lesson, part FROM mark_parts ORDER BY course, lesson");
+  // What a course's marked lessons in Hero count as for the members of these
+  // groups, set by the groups' admins in the app: { course, lesson, part }.
+  // `lesson` is the lesson's name in lower case ("lecture № 27"); `part` a part
+  // key of the course, or "none". Where two groups differ, the latest counts.
+  markParts(chatIds) {
+    const ids = chatIds.slice(0, 50);
+    if (!ids.length) return [];
+    return this.rows(
+      `SELECT course, lesson, part, MAX(set_at) AS set_at FROM group_mark_parts
+       WHERE chat_id IN (${ids.map(() => "?").join(",")}) GROUP BY course, lesson ORDER BY course, lesson`,
+      ...ids,
+    ).filter((r) => r.part !== "auto").map(({ course, lesson, part }) => ({ course, lesson, part }));
   }
 
-  // `part` null puts the lesson back to the course's usual part.
-  setMarkPart(course, lesson, part, userId = null, now = Date.now()) {
-    if (part === null) this.rows("DELETE FROM mark_parts WHERE course = ? AND lesson = ?", course, lesson);
-    else {
-      this.rows("INSERT OR REPLACE INTO mark_parts (course, lesson, part, set_by, set_at) VALUES (?, ?, ?, ?, ?)",
-        course, lesson, part, userId, now);
+  // Sets it in these groups. `part` null puts the lesson back to the course's
+  // usual part (kept as "auto", so it also replaces another group's choice).
+  setMarkPart(chatIds, course, lesson, part, userId = null, now = Date.now()) {
+    for (const chatId of chatIds) {
+      this.rows(
+        "INSERT OR REPLACE INTO group_mark_parts (chat_id, course, lesson, part, set_by, set_at) VALUES (?, ?, ?, ?, ?, ?)",
+        chatId, course, lesson, part ?? "auto", userId, now,
+      );
     }
-    return this.markParts();
   }
 
   // The user's calendar token: the one they have, or a new one (with `reset`,
@@ -283,13 +308,16 @@ export class DeadlineStore {
     );
   }
 
-  upcoming(chatId, now = Date.now()) {
-    return this.rows(`${WITH_TOPIC} WHERE d.chat_id = ? AND ${UPCOMING} ORDER BY d.due`, chatId, now - EVENT_SHOWS, now);
+  // One group's upcoming deadlines (a limit of -1 is no limit).
+  upcoming(chatId, now = Date.now(), limit = -1) {
+    return this.rows(`${WITH_TOPIC} WHERE d.chat_id = ? AND ${UPCOMING} ORDER BY d.due LIMIT ?`,
+      chatId, now - EVENT_SHOWS, now, limit);
   }
 
-  // Every group's upcoming deadlines (the mini app filters by membership).
-  allUpcoming(now = Date.now(), limit = 100) {
-    return this.rows(`${WITH_TOPIC} WHERE ${UPCOMING} ORDER BY d.due LIMIT ?`, now - EVENT_SHOWS, now, limit);
+  // Several groups' upcoming deadlines, soonest first. The limit is for each
+  // group, so a very long list in one can't push out another's.
+  upcomingIn(chatIds, now = Date.now(), limit = 100) {
+    return chatIds.flatMap((id) => this.upcoming(id, now, limit)).sort((a, b) => a.due - b.due || a.id - b.id);
   }
 
   // One deadline or announcement, with its topic's name.

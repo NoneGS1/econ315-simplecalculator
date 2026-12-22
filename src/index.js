@@ -11,7 +11,7 @@
 //                  (the app's Recheck button; at most once per 2 minutes per sheet).
 //   POST /api/calendar   The user's calendar link: {action: "link" | "reset" | "off"}.
 //   POST /api/mark-part  Group admins: what a course's marked lesson in Hero
-//                  counts as, for everyone: {course, lesson, part}.
+//                  counts as, for everyone in their groups: {course, lesson, part}.
 //   POST /api/item  Group admins: change or delete a deadline or announcement:
 //                  {id, title, date, time} or {id, remove: true}.
 //   GET  /cal/<token>.ics  Their calendar feed (deadlines and exam rows), for
@@ -45,7 +45,7 @@ async function webhookSecret(token) {
 // is a POST {method, args} that runs the DeadlineStore method. Sheets are read
 // in here too (linkSheet, recheckSheet), where there is more CPU time to spare.
 const STORE_METHODS = [
-  "add", "setTopic", "upcoming", "allUpcoming", "remove", "takeDue", "remindAgain",
+  "add", "setTopic", "upcoming", "upcomingIn", "remove", "takeDue", "remindAgain",
   "linkSheet", "claimRecheck", "recheckSheet", "sheetFailed", "sheetsAll", "sheetsIn", "removeSheet",
   "entriesFor", "groupsIn", "getMeta", "setMeta", "knownChats",
   "calendarLink", "calendarUpdate", "calendarOff", "calendarByToken",
@@ -180,7 +180,8 @@ export default {
     }
 
     // A group admin says what a marked lesson in Hero counts as (e.g. Management's
-    // "Lecture № 27" is participation). Every app then reads it with the deadlines.
+    // "Lecture № 27" is participation), for the members of the groups they're an
+    // admin of. Their apps then read it with the deadlines.
     if (url.pathname === "/api/mark-part") {
       if (request.method !== "POST") return new Response("POST only", { status: 405 });
       const user = await validateInitData(request.headers.get("X-Telegram-Init-Data"), env.BOT_TOKEN);
@@ -193,10 +194,10 @@ export default {
       const part = body.part === null || body.part === "none" || course?.parts.some((p) => p.key === body.part) ? body.part : undefined;
       if (!course || !lesson || part === undefined) return Response.json({ error: "Unknown course, lesson or part." }, { status: 400 });
       try {
-        const { admin } = await memberOf(api, user.id, await store.knownChats());
-        if (!admin) return Response.json({ error: "Only group admins can set this." }, { status: 403 });
-        const markParts = await store.setMarkPart(course.id, lesson, part, user.id);
-        return Response.json({ markParts });
+        const { allowed, admins } = await memberOf(api, user.id, await store.knownChats());
+        if (!admins.size) return Response.json({ error: "Only group admins can set this." }, { status: 403 });
+        await store.setMarkPart([...admins], course.id, lesson, part, user.id);
+        return Response.json({ markParts: await store.markParts([...allowed]) });
       } catch (e) {
         console.error(`/api/mark-part: ${e.stack ?? e}`);
         return Response.json({ error: "Couldn't save that. Try again." }, { status: 502 });
@@ -214,7 +215,7 @@ export default {
       try {
         const out = await editItem(body, {
           api, store, tz: tzOf(env), userId: user.id, username: await botUsername(api).catch(() => null),
-          isGroupAdmin: async (chatId, userId) => (await memberOf(api, userId, [chatId])).admin,
+          isGroupAdmin: async (chatId, userId) => (await memberOf(api, userId, [chatId])).admins.has(chatId),
         });
         return Response.json(out.body, { status: out.status });
       } catch (e) {

@@ -305,9 +305,9 @@ test("announcements: listed, never reminded, shown until 2 hours after they star
   for (let t = NOW; t < NOW + 5 * D; t += H) sent.push(...s.takeDue(t).map((r) => r.title));
   assert.deepEqual(sent, ["HW", "HW", "HW"]);
   // Still shown while the class is on; the all-day one until its day ends.
-  assert.deepEqual(s.allUpcoming(NOW + 2 * D + H).map((d) => d.title), ["Make-up class", "Holiday", "HW"]);
-  assert.deepEqual(s.allUpcoming(NOW + 2 * D + 3 * H).map((d) => d.title), ["Holiday", "HW"]);
-  assert.deepEqual(s.allUpcoming(NOW + 3 * D + 60e3).map((d) => d.title), ["HW"]);
+  assert.deepEqual(s.upcomingIn([-1], NOW + 2 * D + H).map((d) => d.title), ["Make-up class", "Holiday", "HW"]);
+  assert.deepEqual(s.upcomingIn([-1], NOW + 2 * D + 3 * H).map((d) => d.title), ["Holiday", "HW"]);
+  assert.deepEqual(s.upcomingIn([-1], NOW + 3 * D + 60e3).map((d) => d.title), ["HW"]);
 });
 
 test("an older deadlines table gets the announcement columns", () => {

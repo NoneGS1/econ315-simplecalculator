@@ -1546,7 +1546,7 @@ function attendanceCard(s) {
 
 // A lesson with a mark (or only a self-study or homework mark). For one of
 // our courses (`c`) this term, it says what the mark counts as in the Grades
-// tab, and group admins can tap it to change that for everyone.
+// tab, and group admins can tap it to change that for everyone in their group.
 function markRow(l, c = null, slot = null) {
   const fresh = hero.fresh.has(`l|${l.at}|${l.mark}`) || hero.fresh.has(`s|${l.at}|${l.selfStudy}`) || hero.fresh.has(`h|${l.at}|${l.homework}`);
   const [mark, kind] = l.mark !== null ? [l.mark, null] : l.selfStudy !== null ? [l.selfStudy, "Self-study"] : [l.homework, "Homework"];
@@ -1580,7 +1580,7 @@ function labelPicker(l, c, part, labelled) {
   const name = l.name ?? l.control ?? "this lesson";
   const chip = (value, text, on) => `<button class="plan-chip${on ? " on" : ""}" data-action="hero-label-set" data-part="${esc(value)}"${hero.labelBusy ? " disabled" : ""}>${esc(text)}</button>`;
   return `<div class="label-pick">
-      <p>What is “${esc(name)}” in ${esc(c.short)}? Everyone's app will count its marks this way.</p>
+      <p>What is “${esc(name)}” in ${esc(c.short)}? Its marks will count this way for everyone in your group.</p>
       <div class="label-chips">
         ${c.parts.map((p) => chip(p.key, p.label, labelled && part === p.key)).join("")}
         ${chip("none", "Not counted", labelled && part === null)}
@@ -1642,7 +1642,7 @@ function marksCard(s, c = null) {
     }
   }
   const hint = c && isAdmin && marked.some((l) => l.mark !== null)
-    ? '<p class="note">You\'re a group admin: tap a mark to say what it counts as. It changes for everyone in the class.</p>' : "";
+    ? '<p class="note">You\'re a group admin: tap a mark to say what it counts as. It changes for everyone in your group.</p>' : "";
   return `<h2 class="section-head">Marks${marked.length ? `<span class="aside">${pluralize(marked.length, "mark")}</span>` : ""}</h2>
     <section class="card list hlist">${marked.length ? rowsWithMore(marked.map((l) => markRow(l, c, slots.get(l) ?? null)), 5) : '<p class="hero-none">No marks in Hero yet.</p>'}</section>${hint}`;
 }

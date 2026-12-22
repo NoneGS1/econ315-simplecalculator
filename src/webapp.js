@@ -52,21 +52,20 @@ export function topicLink(chatId, threadId) {
   return threadId ? `https://t.me/c/${internal}/${threadId}` : `https://t.me/c/${internal}`;
 }
 
-// The chats (of those given) that the user is a member of, and whether they
-// are an admin in any of them.
+// The chats (of those given) that the user is a member of (`allowed`), and
+// those they are an admin of (`admins`).
 export async function memberOf(api, userId, chatIds) {
-  const allowed = new Set();
-  let admin = false;
-  for (const chatId of new Set(chatIds)) {
+  const allowed = new Set(), admins = new Set();
+  await Promise.all([...new Set(chatIds)].map(async (chatId) => {
     try {
       const m = await api("getChatMember", { chat_id: chatId, user_id: userId });
       if (MEMBER.has(m.status) || (m.status === "restricted" && m.is_member)) allowed.add(chatId);
-      if (ADMIN.has(m.status)) admin = true;
+      if (ADMIN.has(m.status)) admins.add(chatId);
     } catch {
       // not a member, or the bot was removed from that group
     }
-  }
-  return { allowed, admin };
+  }));
+  return { allowed, admins };
 }
 
 // Entries are marked as changed in the app for this long.
@@ -94,12 +93,13 @@ function personalEntry(e, now) {
 // given, is called with those sheets first (someone tapped Recheck).
 export async function appDataForUser(api, store, userId,
   { sid = null, group = null, now = Date.now(), recheck = null } = {}) {
-  const [all, sheets, chats, markParts] = await Promise.all([
-    store.allUpcoming(now), store.sheetsAll(), store.knownChats(),
-    Promise.resolve().then(() => store.markParts()).catch(() => []), // tables from before this was added
+  const [sheets, chats] = await Promise.all([store.sheetsAll(), store.knownChats()]);
+  const { allowed, admins } = await memberOf(api, userId, chats);
+  // Only what belongs to the user's own groups is read from here on.
+  const [ours, markParts] = await Promise.all([
+    store.upcomingIn([...allowed], now),
+    Promise.resolve().then(() => store.markParts([...allowed])).catch(() => []), // the rest works without them
   ]);
-  const { allowed, admin } = await memberOf(api, userId,
-    [...chats, ...all.map((d) => d.chat_id), ...sheets.map((s) => s.chat_id)]);
   let mine = sheets.filter((s) => allowed.has(s.chat_id));
   let rechecked = null;
   if (recheck && mine.length) {
@@ -111,7 +111,6 @@ export async function appDataForUser(api, store, userId,
   const [personal, groups] = ids.length
     ? await Promise.all([sid !== null || group ? store.entriesFor(ids, sid, group, now) : [], store.groupsIn(ids)])
     : [[], []];
-  const ours = all.filter((d) => allowed.has(d.chat_id));
   const item = (d) => ({ id: d.id, title: d.title, due: d.due, topic: d.topic ?? null, link: topicLink(d.chat_id, d.thread_id) });
   return {
     deadlines: ours.filter((d) => d.kind !== "event").map(item),
@@ -126,8 +125,8 @@ export async function appDataForUser(api, store, userId,
     })),
     // What Hero's marked lessons count as (set by admins), and whether this
     // user is one, to set them.
-    markParts: allowed.size ? markParts : [],
-    admin,
+    markParts,
+    admin: admins.size > 0,
     ...(rechecked ? { recheck: rechecked } : {}),
   };
 }
