@@ -1526,7 +1526,7 @@ function gradeCard(title, g, { pf = false, credits = null } = {}) {
 // Hero's own numbers for one of our courses before its final grade, but for the
 // midterm, which goes in its box. They don't follow the course's formula, so
 // the app doesn't work anything out from them.
-function inHeroCard(c, g) {
+function inHeroNumbers(c, g) {
   const rows = [
     ...periodRows(g, { midterm: heroScoresOf(c).find((e) => e.key === "midterm")?.v }),
     ["Admission rating", g.admission],
@@ -1534,8 +1534,7 @@ function inHeroCard(c, g) {
     ["Retake", g.retake],
     ["Final grade, before the exam", g.early ?? null],
   ].filter(([, v]) => v !== null);
-  return !rows.length ? "" : `<h2 class="section-head">In Hero</h2>
-    <section class="card in-hero">${rows.map(([k, v]) => `<span class="nw">${esc(k)} <b>${fmt(v)}</b></span>`).join("")}</section>
+  return !rows.length ? "" : `<div class="in-hero">${rows.map(([k, v]) => `<span class="nw">${esc(k)} <b>${fmt(v)}</b></span>`).join("")}</div>
     <p class="note">Hero works out its ratings its own way, not with this course's formula, so they aren't used here.${g.early === undefined ? "" : " Its final grade counts once the exam is in."}</p>`;
 }
 
@@ -1601,8 +1600,9 @@ function attendanceCard(s) {
 // A lesson with a mark (or only a self-study or homework mark). For one of
 // our courses (`c`) this term, it says what the mark counts as in the Grades
 // tab, and group admins can tap it to change that for everyone in their group.
+const isFresh = (l) => hero.fresh.has(`l|${l.at}|${l.mark}`) || hero.fresh.has(`s|${l.at}|${l.selfStudy}`) || hero.fresh.has(`h|${l.at}|${l.homework}`);
 function markRow(l, c = null, slot = null) {
-  const fresh = hero.fresh.has(`l|${l.at}|${l.mark}`) || hero.fresh.has(`s|${l.at}|${l.selfStudy}`) || hero.fresh.has(`h|${l.at}|${l.homework}`);
+  const fresh = isFresh(l);
   const [mark, kind] = l.mark !== null ? [l.mark, null] : l.selfStudy !== null ? [l.selfStudy, "Self-study"] : [l.homework, "Homework"];
   const sub = [
     kind,
@@ -1649,9 +1649,28 @@ function paintMarks() {
   const box = $("#marks");
   if (!box || !hero.marksFor) return;
   const open = box.querySelector("details")?.open;
-  put(box, marksCard(hero.marksFor.s, hero.marksFor.c));
+  const { s, c } = hero.marksFor;
+  put(box, c ? marksList(s, c) : `<h2 class="section-head">Marks${markedLessons(s).length ? `<span class="aside">${pluralize(markedLessons(s).length, "mark")}</span>` : ""}</h2>
+    <section class="card list hlist">${marksList(s)}</section>`);
   const more = box.querySelector("details");
   if (more && (open || more.querySelector(".picking"))) more.open = true;
+}
+
+// The line that opens the marks on one of our courses' pages: how many there
+// are and the latest one. There's nothing to open while Hero has no numbers yet.
+function paintMarksLine(s) {
+  const marked = markedLessons(s);
+  const [l] = marked;
+  const name = l && (l.control ?? l.name);
+  const none = !marked.length && !$("#in-hero").innerHTML;
+  const fold = $("#marks-fold");
+  fold.hidden = false;
+  fold.classList.toggle("none", none);
+  if (none) fold.open = false;
+  fold.firstElementChild.tabIndex = none ? -1 : 0;
+  put($("#marks-title"), `Marks${marked.some(isFresh) ? '<span class="new-tag">New</span>' : ""}`);
+  put($("#marks-sub"), !l ? "No marks in Hero yet"
+    : esc(`${pluralize(marked.length, "mark")}, latest ${fmt(l.mark ?? l.selfStudy ?? l.homework)}${name ? ` in ${name}` : ""}`));
 }
 
 async function setLabel(part) {
@@ -1681,8 +1700,10 @@ async function setLabel(part) {
   paintCourse();
 }
 
-function marksCard(s, c = null) {
-  const marked = s.lessons.filter((l) => l.mark !== null || l.selfStudy !== null || l.homework !== null);
+// The lessons with a mark, newest first, a row each.
+const markedLessons = (s) => s.lessons.filter((l) => l.mark !== null || l.selfStudy !== null || l.homework !== null);
+function marksList(s, c = null) {
+  const marked = markedLessons(s);
   // Which quiz or project each mark is: the Nth of its part, oldest first (see heroScores).
   const slots = new Map();
   if (c) {
@@ -1697,8 +1718,7 @@ function marksCard(s, c = null) {
   }
   const hint = c && isAdmin && marked.some((l) => l.mark !== null)
     ? '<p class="note">You\'re a group admin: tap a mark to say what it counts as. It changes for everyone in your group.</p>' : "";
-  return `<h2 class="section-head">Marks${marked.length ? `<span class="aside">${pluralize(marked.length, "mark")}</span>` : ""}</h2>
-    <section class="card list hlist">${marked.length ? rowsWithMore(marked.map((l) => markRow(l, c, slots.get(l) ?? null)), 5) : '<p class="hero-none">No marks in Hero yet.</p>'}</section>${hint}`;
+  return (marked.length ? rowsWithMore(marked.map((l) => markRow(l, c, slots.get(l) ?? null)), 5) : '<p class="hero-none">No marks in Hero yet.</p>') + hint;
 }
 
 // What's new in a course since the student last looked, as a card for the top
@@ -2900,13 +2920,16 @@ function examsOf(r, now = Date.now()) {
   ].filter((x) => x.course && x.due > now - 2 * 3600e3).sort((a, b) => a.due - b.due);
 }
 const examWhere = (x) => [x.room ? `Room ${x.room}` : "", x.seat ? `seat ${x.seat}` : ""].filter(Boolean).join(", ");
+// The only place on a course's page that shows its next exam: with the room, and
+// what a recheck of the sheet changed. One from a class deadline opens its topic.
 function examCountdown(x, tz) {
   const left = countdown(x.due, tz);
-  const urgent = x.due - Date.now() < 3 * DAY ? " soon" : "";
-  return `<section class="card exam-count${urgent}">
-      <div class="exam-days"><b>${esc(left.big)}</b>${left.small ? `<small>${left.small}</small>` : ""}</div>
-      <div class="body"><div class="t">${esc(x.title)}</div><div class="s">${esc([dueText(tz, x.due), examWhere(x)].filter(Boolean).join(" · "))}</div></div>
-    </section>`;
+  const cls = `card exam-count${x.due - Date.now() < 3 * DAY ? " soon" : ""}`;
+  const changed = x.entry?.changed;
+  const inner = `<div class="exam-days"><b>${esc(left.big)}</b>${left.small ? `<small>${left.small}</small>` : ""}</div>
+      <div class="body"><div class="t">${esc(x.title)}</div><div class="s">${esc(x.entry ? whenText(x.entry, tz) : dueText(tz, x.due))}</div>
+        ${examWhere(x) ? `<div class="s"><span class="tag">${esc(examWhere(x))}</span></div>` : ""}${changed ? `<span class="changed">${esc(changeText(changed, tz))}</span>` : ""}</div>`;
+  return x.deadline ? `<a class="${cls}" href="${esc(x.deadline.link)}" data-link>${inner}${chevron}</a>` : `<section class="${cls}">${inner}</section>`;
 }
 
 // ---- finals planner -----------------------------------------------------------------
@@ -3001,9 +3024,24 @@ function heroPull(c) {
   return pull + (from ? `<p class="hero-from">From Hero: ${esc(from)}</p>` : "");
 }
 
-// The page of one of our courses: the student's scores, the grade they predict and the final each grade needs, then
-// attendance and marks from Hero, what's coming up, and the materials. Once
-// Hero has the final grade, it comes first and the prediction folds away.
+// The lines on a course's page that were left open (the marks, the materials).
+// It's the same on every course's page, and kept on this phone.
+const MORE_KEY = "course-more-v1";
+const moreOpen = new Set([readJson(MORE_KEY)].flat().filter((id) => id === "marks" || id === "materials"));
+document.addEventListener("toggle", (e) => {
+  const id = e.target.dataset?.more;
+  // Also fires when a page is drawn open, and when there's nothing to open (see paintMarksLine).
+  if (!id || moreOpen.has(id) === e.target.open || e.target.classList.contains("none")) return;
+  if (e.target.open) moreOpen.add(id);
+  else moreOpen.delete(id);
+  haptic.select();
+  writeJson(MORE_KEY, [...moreOpen]);
+}, true);
+
+// The page of one of our courses: the student's scores, the grade they predict
+// and the final each grade needs, then attendance from Hero and what's coming
+// up, then the marks and the materials, a line each that opens. Once Hero has
+// the final grade, it comes first and the prediction folds away.
 function renderCourse(c) {
   const s = scoresOf(c);
   const done = hasFinal(c);
@@ -3064,13 +3102,20 @@ function renderCourse(c) {
     <div id="hero-again"></div>
     <div id="attendance-head"></div>
     <div id="attendance"></div>
-    <div id="marks"></div>
-    <div id="in-hero"></div>
 
     <div id="course-deadlines"></div>
 
-    <h2 class="section-head">Materials</h2>
-    <section class="card list icons">${materialRows(c)}</section>`;
+    <h2 class="section-head">More</h2>
+    <section class="card list icons more-lines">
+      <details class="fold" id="marks-fold" data-more="marks" hidden${moreOpen.has("marks") ? " open" : ""}>
+        <summary class="row"><div class="tile hero">${icon("cap")}</div>
+          <div class="body"><div class="t" id="marks-title">Marks</div><div class="s" id="marks-sub"></div></div>${chevron}</summary>
+        <div class="fold-body hlist"><div id="marks"></div><div id="in-hero"></div></div></details>
+      <details class="fold" data-more="materials"${moreOpen.has("materials") ? " open" : ""}>
+        <summary class="row"><div class="tile drive">${icon("folder")}</div>
+          <div class="body"><div class="t">Materials</div><div class="s">${c.links?.length ? `Drive, syllabus and ${pluralize(c.links.length, "more link")}` : "Drive and syllabus"}</div></div>${chevron}</summary>
+        <div class="fold-body">${materialRows(c)}</div></details>
+    </section>`;
 
   // Saved only when the student changes something: a newer save on another
   // device would lose against one made by just opening the page.
@@ -3153,13 +3198,18 @@ function renderCourse(c) {
 
   whenData((r) => {
     paintCourse(); // whether the student is a group admin is known now
-    const exam = examsOf(r).find((x) => x.course === c);
+    // The next exam, at the top: the student's own row, with the room, rather than
+    // a deadline that day. Neither is listed again below; another row is.
+    const exams = examsOf(r).filter((x) => x.course === c);
+    const sameDay = exams.filter((x) => dayKey(r.tz, x.due) === dayKey(r.tz, exams[0].due));
+    const exam = sameDay.find((x) => x.entry) ?? sameDay[0];
     if (exam) $("#course-exam").innerHTML = examCountdown(exam, r.tz);
+    const shown = new Set([exam?.entry, ...sameDay.map((x) => x.deadline)]);
     // This course's deadlines and the student's own rows (e.g. the exam room).
     const mine = [
-      ...(r.personal ?? []).filter((e) => e.course === c.id)
+      ...(r.personal ?? []).filter((e) => e.course === c.id && !shown.has(e))
         .map((e) => ({ due: e.due ?? Infinity, row: entryRow(e, r.tz, { inCourse: true }) })),
-      ...(r.deadlines ?? []).filter((d) => courseFor(d.title, d.topic) === c)
+      ...(r.deadlines ?? []).filter((d) => courseFor(d.title, d.topic) === c && !shown.has(d))
         .map((d) => ({ due: d.due, row: deadlineRow(d, r.tz, { tag: false }) })),
       ...(r.announcements ?? []).filter((a) => courseFor(a.title, a.topic) === c)
         .map((a) => ({ due: a.due, row: announcementRow(a, r.tz, { tag: false }) })),
@@ -3204,6 +3254,7 @@ function paintCourse() {
   put($("#hero-again"), hero.expired ? `<section class="card list icons">${connectRow()}</section>` : "");
   if (!h) {
     for (const id of ["admitted", "attendance-head", "attendance", "marks", "in-hero"]) put($(`#${id}`), "");
+    $("#marks-fold").hidden = true;
     return;
   }
   const g = gradesOf(h.s, h.sem);
@@ -3217,7 +3268,8 @@ function paintCourse() {
   put($("#attendance"), attendanceCard(h.s));
   hero.marksFor = { s: h.s, c };
   paintMarks();
-  put($("#in-hero"), done ? "" : inHeroCard(c, g));
+  put($("#in-hero"), done ? "" : inHeroNumbers(c, g));
+  paintMarksLine(h.s);
 }
 
 // Leaving a box: what's above it is brought up to date (see paintCourse), once

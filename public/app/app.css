@@ -130,6 +130,13 @@ button { font: inherit; color: inherit; }
 .fold[open] .fold-body { animation: fold-in .2s ease both; }
 @keyframes fold-in { from { opacity: 0; transform: translateY(-4px); } }
 
+/* the marks and the materials on a course's page: a line each that opens */
+.more-lines .fold:not([hidden]) + .fold::before { content: ""; display: block; margin-left: 58px; border-top: .5px solid var(--sep); }
+.more-lines .fold[open] + .fold::before { margin-left: 0; }
+.more-lines .fold.none > summary { cursor: default; pointer-events: none; }
+.more-lines .fold.none .chev { display: none; }
+.more-lines .note { margin: 0; padding: 0 16px 14px; }
+
 /* ---- grade badges --------------------------------------------------------- */
 .badge { flex: none; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 13px;
   font-size: 17px; font-weight: 700; letter-spacing: -.02em; color: var(--g);
@@ -476,7 +483,7 @@ button.nchip:disabled { cursor: default; opacity: 1; }
 .adm.bad { color: var(--g-f); }
 
 /* Hero's own numbers for one of our courses, in as few lines as they fit */
-.in-hero { display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--hint); }
+.in-hero { display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 13px 16px 6px; border-top: .5px solid var(--sep); color: var(--hint); }
 .in-hero b { margin-left: 3px; color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
 
 /* attendance and marks */
@@ -548,7 +555,9 @@ textarea.layout { display: block; width: 100%; height: 160px; margin-top: 10px; 
 .btn.wide { display: flex; width: 100%; height: 46px; margin: 4px 0 8px; font-size: 16px; }
 
 /* exam countdown */
-.exam-count { display: flex; align-items: center; gap: 14px; }
+.exam-count { display: flex; align-items: center; gap: 14px; color: var(--text); text-decoration: none; }
+.exam-count .body { flex: 1; min-width: 0; }
+.exam-count .chev { flex: none; width: 18px; height: 18px; color: var(--hint); opacity: .55; }
 .exam-days { flex: none; min-width: 64px; height: 56px; padding: 0 8px; border-radius: 14px; display: flex; flex-direction: column;
   align-items: center; justify-content: center; background: rgb(128 128 128 / .15); background: color-mix(in srgb, var(--link) 14%, transparent); color: var(--link); }
 .exam-count.soon .exam-days { background: rgb(229 72 77 / .14); color: var(--g-f); }

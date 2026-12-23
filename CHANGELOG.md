@@ -6,6 +6,8 @@ Newest first. Each entry links to its pull request.
 ## 2026-12-23
 
 ### Changed
+- **Shorter course pages** ([#40](https://github.com/NoneGS1/econ315-simplecalculator/pull/40)): **Marks** and **Materials** are now one line each at the bottom of a course's page. Tap a line to open it; the app remembers which ones you left open. With Hero, the marks' line shows the latest mark, and Hero's own numbers are inside it.
+- **Each exam once on a course's page** ([#40](https://github.com/NoneGS1/econ315-simplecalculator/pull/40)): the next exam is only in the card at the top, no longer in **Upcoming** as well. The card now also shows when the exam ends and whether its room or time changed.
 - **Urgent things come first on the Grades tab** ([#39](https://github.com/NoneGS1/econ315-simplecalculator/pull/39)): deadlines in the next 3 days and your next exam are now one list, **Coming up**, above your courses. Before, a deadline due in a few hours was at the very bottom.
 - **Simpler numbers in the list of courses** ([#39](https://github.com/NoneGS1/econ315-simplecalculator/pull/39)): the final you need is a whole score that is always enough, such as "A needs 86" instead of 85.52. Totals have one decimal. A course's page still has the exact numbers.
 - **Scan attendance and the Finals planner side by side** ([#39](https://github.com/NoneGS1/econ315-simplecalculator/pull/39)), so they take half the space. Without Hero, the planner is a row as before.
