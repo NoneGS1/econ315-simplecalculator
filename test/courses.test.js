@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { compute, letterFor, requiredFinal } from "../public/calc.js";
+import { compute, fmt, letterFor, requiredFinal, shortNeed, shortTotal } from "../public/calc.js";
 import { COURSES, courseFor, courseTotal, finalNeeded, gpa, planFinals } from "../public/courses.js";
 
 const course = (id) => COURSES.find((c) => c.id === id);
@@ -150,3 +150,28 @@ test("planFinals: other subjects and finished courses count as they stand", () =
 });
 const GRADE_MIN = { "A+": 93, A: 85, "B+": 75, B: 65, "C+": 60, C: 50, D: 40 };
 const POINTS = { "A+": 4.5, A: 4, "B+": 3.5, B: 3, "C+": 2.75, C: 2.5, D: 2 };
+
+test("short numbers never promise a grade that isn't there", () => {
+  assert.equal(shortTotal(78.48), "78.5");
+  assert.equal(shortTotal(88.7), "88.7");
+  assert.equal(shortTotal(75), "75");
+  // Still a B and still a B+: not "75" and "85".
+  assert.equal(shortTotal(74.96), "74.9");
+  assert.equal(shortTotal(84.99), "84.9");
+  assert.equal(shortTotal(74.99999999999999), "75"); // 75 on paper
+  for (let t = 0; t <= 10000; t++) {
+    assert.equal(letterFor(+shortTotal(t / 100)), letterFor(t / 100), fmt(t / 100));
+  }
+  // The whole score shown is always enough, and one point less never is.
+  assert.equal(shortNeed(85.52), "86");
+  assert.equal(shortNeed(73), "73");
+  for (const c of COURSES) {
+    const v = { midterm: 71 };
+    for (const min of [40, 50, 60, 65, 75, 85, 93]) {
+      const need = finalNeeded(c, v, min);
+      if (!need) continue;
+      assert.ok(courseTotal(c, v, +shortNeed(need)) >= min - 1e-9, `${c.id} ${min}`);
+      assert.ok(courseTotal(c, v, +shortNeed(need) - 1) < min - 1e-9, `${c.id} ${min}`);
+    }
+  }
+});

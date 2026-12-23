@@ -5,7 +5,7 @@
 // the student ID, which is sent only to look up their rows in the sheets linked
 // in their class groups.
 
-import { PASS, fmt } from "/calc.js";
+import { PASS, fmt, shortNeed, shortTotal } from "/calc.js";
 import { countdown, dayKey, daysUntil, timeLeft } from "/countdown.js";
 import { COURSES, GRADES, TERM, courseFor, courseTotal, finalNeeded, gpa, letterFor, planFinals } from "/courses.js";
 import {
@@ -398,7 +398,7 @@ function deadlineRow(d, tz, { timeOnly = false, tag = true, editable = false } =
   const left = timeLeft(d.due, tz);
   return itemRow(d, tz, editable, `<div class="due ${left.urgency}"><b>${left.text}</b><small>left</small></div>
       <div class="body"><div class="t">${esc(d.title)}</div>
-        <div class="s">${label ? `<span class="tag">${esc(label)}</span> · ` : ""}${when}</div></div>`);
+        <div class="s">${label ? `<span class="tag">${esc(label)}</span> · ` : ""}<span class="nw">${when}</span></div></div>`);
 }
 
 // A deadline or announcement row: a link to its topic or, while an admin is
@@ -775,7 +775,7 @@ function absenceLine(s, finished) {
 }
 
 // Before the exam: the grade above the one the admission rating is at, and
-// the exam score it needs (like "Next grade" on the Grades tab). For a
+// the exam score it needs (like nextGrade for our courses). For a
 // pass/fail course, the exam score it needs to pass.
 function nextNeed(g, pf = false) {
   if (g.admission === null || g.exam !== null || g.retake !== null || g.final !== null) return null;
@@ -801,7 +801,7 @@ function summary(c, h) {
     const n = nextGrade(c, total);
     return {
       mark: letterFor(total).letter,
-      text: `${fmt(total)} with ${fmt(scoresOf(c).final)} on the final`,
+      text: `${shortTotal(total)} if final is ${fmt(scoresOf(c).final)}`,
       next: n ? { label: n.next.letter, need: n.need } : { top: true },
     };
   }
@@ -819,7 +819,7 @@ function courseRow(c, h) {
     : `<div class="next">${n.top ? '<span class="muted">Top grade</span>'
       : n.need === null ? `<small>${n.label}</small><span class="muted">out of reach</span>`
         : n.need === 0 ? `<small>${n.label}</small><span class="muted">any score</span>`
-          : `<small>${n.label} needs</small><b>${fmt(n.need)}</b>`}</div>`;
+          : `<small>${n.label} needs</small><b>${shortNeed(n.need)}</b>`}</div>`;
   const absences = h ? absenceLine(h.s, gradesOf(h.s, h.sem).final !== null) : "";
   const fresh = h ? newList(newMarks(h.sem.id, h.s)) : [];
   const news = fresh.length ? `<div class="s new-line"><span class="new-tag">New</span>${esc(fresh.slice(0, 2).join(", "))}${fresh.length > 2 ? ` +${fresh.length - 2}` : ""}</div>` : "";
@@ -2155,7 +2155,9 @@ function changeText(c, tz) {
 
 // One of the student's rows: when it starts, what it is, and where.
 // `tag` adds the sheet's name; on a course page the sheet's name is the title.
-function entryRow(e, tz, { tag = false, inCourse = false, timeOnly = false } = {}) {
+// `open` makes it a button that opens its course's page, with only the start
+// time and the room under it, as in "Coming up".
+function entryRow(e, tz, { tag = false, inCourse = false, timeOnly = false, open = false } = {}) {
   const course = courseById(e.course);
   const title = inCourse ? e.sheet : course ? `${course.emoji} ${course.short}` : e.title;
   let tile;
@@ -2164,6 +2166,13 @@ function entryRow(e, tz, { tag = false, inCourse = false, timeOnly = false } = {
   else {
     const left = timeLeft(e.due, tz);
     tile = `<div class="due ${left.urgency}"><b>${left.text}</b><small>left</small></div>`;
+  }
+  if (open && course) {
+    const start = whenText({ ...e, end: null }, tz);
+    return `<button class="row" data-course="${course.id}">${tile}
+      <div class="body"><div class="t">${esc(title)}</div>
+        <div class="s"><span class="tag">${esc(e.sheet)}</span> · <span class="nw">${esc(start)}</span></div>${examWhere(e) ? `<div class="s"><span class="tag">${esc(examWhere(e))}</span></div>` : ""}
+        ${e.changed ? `<span class="changed">${esc(changeText(e.changed, tz))}</span>` : ""}</div>${chevron}</button>`;
   }
   // The time range stays on one line: "Tomorrow, 09:45–11:45".
   const full = whenText(e, tz, { timeOnly });
@@ -2182,9 +2191,23 @@ function entryRow(e, tz, { tag = false, inCourse = false, timeOnly = false } = {
 
 // Deadlines and your rows (exams…) within the next 3 days, soonest first.
 const dueSoon = (r) => [
-  ...(r.deadlines ?? []).map((d) => ({ due: d.due, row: (tz) => deadlineRow(d, tz) })),
-  ...(r.personal ?? []).filter((e) => e.due).map((e) => ({ due: e.due, row: (tz) => entryRow(e, tz, { tag: true }) })),
+  ...(r.deadlines ?? []).map((d) => ({ due: d.due, deadline: d })),
+  ...(r.personal ?? []).filter((e) => e.due).map((e) => ({ due: e.due, entry: e })),
 ].filter((x) => x.due - Date.now() < 3 * DAY).sort((a, b) => a.due - b.due);
+
+// "Coming up" on the Grades tab: the first three of those, and the next exam,
+// however far off it is. It's above the courses but comes from the bot, so it's
+// there a moment later: until then its place is kept, with as many rows as last
+// time, and the courses don't move.
+const SOON_KEY = "soon-rows-v1";
+const soonSection = (rows) => (!rows ? ""
+  : `<h2 class="section-head">Coming up<button data-go-tab="deadlines">See all</button></h2>${rows}`);
+function comingUp(r) {
+  const list = dueSoon(r).slice(0, 3);
+  const exam = examsOf(r)[0];
+  if (exam && !list.some((x) => (x.entry ?? x.deadline) === (exam.entry ?? exam.deadline))) list.push(exam);
+  return list.map((x) => (x.entry ? entryRow(x.entry, r.tz, { tag: true, open: true }) : deadlineRow(x.deadline, r.tz)));
+}
 
 // ---- materials ----------------------------------------------------------------
 const LINK_KINDS = {
@@ -2369,20 +2392,22 @@ function renderGrades() {
     <div id="top"></div>
     <div id="tools"></div>
     <div id="scan"></div>
-    <div id="next-exam"></div>
+    <div id="soon"></div>
     <div id="courses"></div>
     <div id="hero-diff"></div>
     <div id="hero-status"></div>
     <p class="note" id="grades-note"></p>
     <div id="hero-row"></div>
-    <div id="soon"></div>
+    <div id="find-room"></div>
     <div id="home-screen">${homeScreenRow()}</div>
     <div id="sync-foot">${syncFoot()}</div>`;
   paintGrades();
+  const before = Math.min(4, readJson(SOON_KEY) || 0);
+  if (before && tg?.initData && !painted.has($("#soon"))) put($("#soon"), soonSection(skeleton(before)));
   whenData((r) => {
-    const next = examsOf(r)[0];
-    put($("#next-exam"), next ? nextExamCard(next, r.tz) : "");
-    const soon = dueSoon(r).slice(0, 3);
+    const soon = comingUp(r);
+    put($("#soon"), soonSection(soon.length && `<section class="card list deadlines">${soon.join("")}</section>`));
+    if (!r.error) writeJson(SOON_KEY, soon.length);
     // Sheets of rooms are linked, but the student hasn't said who they are yet.
     const ask = r.sheets?.length && !state.sid && !state.group
       ? `<section class="card list icons"><button class="row" data-go-tab="deadlines">
@@ -2390,10 +2415,7 @@ function renderGrades() {
           <div class="body"><div class="t">Find your exam room</div><div class="s">${esc(sheetNames(r.sheets))} · add your student ID</div></div>
           ${chevron}</button></section>`
       : "";
-    put($("#soon"), (soon.length
-      ? `<h2 class="section-head">Due soon<button data-go-tab="deadlines">All deadlines</button></h2>
-        <section class="card list deadlines">${soon.map((x) => x.row(r.tz)).join("")}</section>`
-      : ask && '<div class="gap"></div>') + ask);
+    put($("#find-room"), ask && `<div class="gap"></div>${ask}`);
   });
 }
 
@@ -2401,13 +2423,8 @@ function paintGrades() {
   if (!$("#courses")) return;
   const all = hero.login ? heroGpa() : null;
   const term = termGpa(all);
-  const plan = !term?.plan.length ? "" : `<button class="row" data-course="plan">
-      <div class="tile plan">🎯</div>
-      <div class="body"><div class="t">Finals planner</div><div class="s">The finals for the GPA you want</div></div>
-      ${chevron}</button>`;
-  const tools = `${hero.login && canScan() ? scanRow() : ""}${plan}`;
   put($("#top"), topCard(term, all));
-  put($("#tools"), tools && `<section class="card list icons">${tools}</section>`);
+  put($("#tools"), toolButtons(hero.login && canScan(), !!term?.plan.length));
   put($("#scan"), scanResult());
   put($("#courses"), courseLists());
   put($("#hero-diff"), heroDiffRow());
@@ -2441,6 +2458,21 @@ function termGpa(all) {
     courses: plan.length, of: COURSES.length, credits: plan.reduce((sum, c) => sum + c.credits, 0), finals: 0, soFar: true,
     unscored: COURSES.length - plan.length, plan, rest: { points: 0, credits: 0 }, kept: [],
   };
+}
+
+// Scan attendance and the Finals planner: side by side, or a row when there's
+// only one of them.
+function toolButtons(scan, plan) {
+  if (scan && plan) {
+    return `<div class="quick">
+      <button data-action="hero-scan"${hero.scan?.busy ? " disabled" : ""}><span class="tile qr">${icon("qr")}</span>${hero.scan?.busy ? "Checking…" : "Scan attendance"}</button>
+      <button data-course="plan"><span class="tile plan" aria-hidden="true">🎯</span>Finals planner</button></div>`;
+  }
+  const row = scan ? scanRow() : plan ? `<button class="row" data-course="plan">
+      <div class="tile plan">🎯</div>
+      <div class="body"><div class="t">Finals planner</div><div class="s">The finals for the GPA you want</div></div>
+      ${chevron}</button>` : "";
+  return row && `<section class="card list icons">${row}</section>`;
 }
 
 const RING = 2 * Math.PI * 32;
@@ -2477,7 +2509,7 @@ function overallRow({ points, overall, withNow }) {
 // Our courses and, with Hero, the student's other subjects this semester.
 function courseLists() {
   const group = (title, list) => (!list.length ? ""
-    : `<h2 class="section-head">${esc(title)}${list.some(([c, h]) => summary(c, h).next) ? '<span class="aside">Next grade</span>' : ""}</h2>
+    : `<h2 class="section-head">${esc(title)}${list.some(([c, h]) => summary(c, h).next?.label) ? '<span class="aside">On the final</span>' : ""}</h2>
       <section class="card list badges courses">${list.map(([c, h]) => courseRow(c, h)).join("")}</section>`);
   const sem = hero.login ? nowSemester() : null;
   const book = sem ? hero.cache.books[sem.id] : null;
@@ -2538,15 +2570,15 @@ if (can("8.0")) {
 // ---- Deadlines tab ---------------------------------------------------------------
 const emptyState = (emoji, title, text) =>
   `<section class="card empty-state"><div class="big-emoji">${emoji}</div><b>${title}</b><p>${text}</p></section>`;
-const skeleton = `<section class="card list deadlines skeleton">${`<div class="row"><div class="due"></div>
-  <div class="body"><div class="bar-sk" style="width:68%"></div><div class="bar-sk" style="width:42%;margin-top:9px"></div></div></div>`.repeat(3)}</section>`;
+const skeleton = (rows = 3) => `<section class="card list deadlines skeleton">${`<div class="row"><div class="due"></div>
+  <div class="body"><div class="bar-sk" style="width:68%"></div><div class="bar-sk" style="width:42%;margin-top:9px"></div></div></div>`.repeat(rows)}</section>`;
 
 function renderDeadlines() {
   view.innerHTML = `
     <header class="page-head"><h1 class="title">Deadlines</h1>
       <p class="subtitle" id="dl-sub">From your class groups</p></header>
     <div id="me"></div>
-    <div id="dl-body">${skeleton}</div>
+    <div id="dl-body">${skeleton()}</div>
     <div id="cal"></div>`;
   whenData((r) => {
     const body = $("#dl-body");
@@ -2714,7 +2746,7 @@ function meSection(r) {
   }
 
   let rows;
-  if (busy === "load") rows = `<h2 class="section-head">${esc(sheets[0].label)}</h2>${skeleton}`;
+  if (busy === "load") rows = `<h2 class="section-head">${esc(sheets[0].label)}</h2>${skeleton()}`;
   else if (!r.personal?.length) {
     rows = emptyState("🔍", `Nothing for ${esc(who)}`,
       `${esc(sheetNames(sheets))} ${verb(sheets, "has", "have")} no rows for you. Check the number, or tap Recheck if the sheet was just updated.`);
@@ -2864,7 +2896,7 @@ function examsOf(r, now = Date.now()) {
     ...(r.personal ?? []).filter((e) => e.due && e.course && (e.room || EXAM_RE.test(`${e.title} ${e.sheet}`)))
       .map((e) => ({ course: courseById(e.course), due: e.due, title: e.sheet || e.title, room: e.room, seat: e.seat, entry: e })),
     ...(r.deadlines ?? []).filter((d) => EXAM_RE.test(d.title) && !NOT_EXAM_RE.test(d.title))
-      .map((d) => ({ course: courseFor(d.title, d.topic), due: d.due, title: d.title, room: null, seat: null })),
+      .map((d) => ({ course: courseFor(d.title, d.topic), due: d.due, title: d.title, room: null, seat: null, deadline: d })),
   ].filter((x) => x.course && x.due > now - 2 * 3600e3).sort((a, b) => a.due - b.due);
 }
 const examWhere = (x) => [x.room ? `Room ${x.room}` : "", x.seat ? `seat ${x.seat}` : ""].filter(Boolean).join(", ");
@@ -2875,15 +2907,6 @@ function examCountdown(x, tz) {
       <div class="exam-days"><b>${esc(left.big)}</b>${left.small ? `<small>${left.small}</small>` : ""}</div>
       <div class="body"><div class="t">${esc(x.title)}</div><div class="s">${esc([dueText(tz, x.due), examWhere(x)].filter(Boolean).join(" · "))}</div></div>
     </section>`;
-}
-function nextExamCard(x, tz) {
-  const left = countdown(x.due, tz);
-  const when = left.small === "days" ? `in ${left.big} days` : left.big.toLowerCase();
-  return `<h2 class="section-head">Next exam</h2>
-    <section class="card list icons"><button class="row" data-course="${x.course.id}">
-      <div class="badge emoji" aria-hidden="true">${x.course.emoji}</div>
-      <div class="body"><div class="t">${esc(x.course.short)} · ${esc(when)}</div><div class="s">${esc([dueText(tz, x.due), examWhere(x)].filter(Boolean).join(" · "))}</div></div>
-      ${chevron}</button></section>`;
 }
 
 // ---- finals planner -----------------------------------------------------------------
