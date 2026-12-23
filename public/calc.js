@@ -36,6 +36,15 @@ export class InputError extends Error {}
 
 export const fmt = (x) => String(Number(x.toFixed(2)));
 
+// Shorter numbers, for lists. A total to one decimal: "78.5". It's never rounded
+// up to another grade's minimum: 74.96 is "74.9", as it's still a B.
+export function shortTotal(total) {
+  const near = Math.round(total * 10) / 10;
+  return fmt(letterFor(near) === letterFor(total) ? near : Math.floor(total * 10) / 10);
+}
+// The final a grade needs, as a whole score that is always enough: 85.52 is "86".
+export const shortNeed = (need) => String(Math.ceil(need));
+
 function check(name, v, max = 100) {
   if (!(v >= 0 && v <= max)) throw new InputError(`${name} must be between 0 and ${max} (you wrote ${fmt(v)}).`);
 }

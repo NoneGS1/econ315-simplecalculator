@@ -3,6 +3,17 @@
 All notable changes to the Economics & Data Science, Class of 2028 helper bot.
 Newest first. Each entry links to its pull request.
 
+## 2026-12-23
+
+### Changed
+- **Urgent things come first on the Grades tab** ([#39](https://github.com/NoneGS1/econ315-simplecalculator/pull/39)): deadlines in the next 3 days and your next exam are now one list, **Coming up**, above your courses. Before, a deadline due in a few hours was at the very bottom.
+- **Simpler numbers in the list of courses** ([#39](https://github.com/NoneGS1/econ315-simplecalculator/pull/39)): the final you need is a whole score that is always enough, such as "A needs 86" instead of 85.52. Totals have one decimal. A course's page still has the exact numbers.
+- **Scan attendance and the Finals planner side by side** ([#39](https://github.com/NoneGS1/econ315-simplecalculator/pull/39)), so they take half the space. Without Hero, the planner is a row as before.
+- **Small grey text is darker in light mode** ([#39](https://github.com/NoneGS1/econ315-simplecalculator/pull/39)), so it's easier to read. Dark mode is the same.
+
+### Fixed
+- **Tidier deadlines** ([#39](https://github.com/NoneGS1/econ315-simplecalculator/pull/39)): the time left, such as "1d 21h", no longer touches the edges of its box, a date and its time stay on one line, and the note on the Deadlines tab no longer touches **Add to your calendar**.
+
 ## 2026-12-22
 
 ### Changed

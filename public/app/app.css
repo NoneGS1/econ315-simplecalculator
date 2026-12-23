@@ -41,6 +41,11 @@
   --accent: #3a8bff;
   --sep: rgb(255 255 255 / .12);
 }
+/* Telegram's light grey is too faint for small text (2.5:1 on its light
+   background), so it's mixed with the text color, to 4.5:1 or more. */
+@supports (color: color-mix(in srgb, red, blue)) {
+  :root[data-scheme="light"] { --hint: color-mix(in srgb, var(--tg-theme-hint-color, #8a8a8e) 64%, var(--text)); }
+}
 .g-a { --g: var(--g-a); }
 .g-b { --g: var(--g-b); }
 .g-c { --g: var(--g-c); }
@@ -155,6 +160,14 @@ button { font: inherit; color: inherit; }
 .welcome .big-emoji { font-size: 34px; line-height: 1; }
 .welcome b { font-size: 16px; }
 .welcome p { margin: 3px 0 0; color: var(--hint); font-size: 14px; }
+
+/* two buttons side by side */
+.quick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+.quick button { display: flex; align-items: center; gap: 8px; min-height: 50px; padding: 8px 10px; border: 0; border-radius: var(--radius);
+  background: var(--card); color: var(--text); font-size: 14px; font-weight: 500; line-height: 1.2; text-align: left; cursor: pointer;
+  user-select: none; -webkit-user-select: none; transition: opacity .15s; }
+.quick button:active { opacity: .6; }
+.quick button:disabled { opacity: .6; cursor: default; }
 
 .course .next { text-align: right; font-variant-numeric: tabular-nums; line-height: 1.25; }
 .course .next small { display: block; color: var(--hint); font-size: 12px; }
@@ -290,9 +303,9 @@ button { font: inherit; color: inherit; }
 .calc[open] > summary { margin-bottom: 0; }
 
 /* ---- deadlines ------------------------------------------------------------ */
-.due { flex: none; display: grid; place-items: center; align-content: center; width: 52px; height: 44px; border-radius: 11px;
+.due { flex: none; display: grid; place-items: center; align-content: center; width: 60px; height: 44px; border-radius: 11px;
   background: var(--track); font-variant-numeric: tabular-nums; line-height: 1.1; }
-.due b { font-size: 15px; letter-spacing: -.01em; }
+.due b { font-size: 14px; letter-spacing: -.01em; }
 .due small { font-size: 10.5px; color: var(--hint); font-weight: 500; }
 .due.near { color: var(--g-c); background: color-mix(in srgb, var(--g-c) 15%, transparent); }
 .due.soon { color: var(--g-f); background: color-mix(in srgb, var(--g-f) 14%, transparent); }
@@ -317,7 +330,9 @@ button { font: inherit; color: inherit; }
 .item-btns .link-btn { margin-top: 0; }
 .item-btns .danger { margin-left: auto; }
 .list.deadlines .row.picking { background: var(--track); }
-.list.deadlines { --inset: 80px; }
+.list.deadlines { --inset: 86px; }
+.list.deadlines .row { gap: 10px; padding-right: 10px; }
+.list.deadlines .row.static { padding-right: 14px; }
 .tag { color: var(--text); font-weight: 500; opacity: .75; }
 .empty-state { text-align: center; padding: 30px 20px 26px; }
 .empty-state .big-emoji { font-size: 40px; }
@@ -336,10 +351,9 @@ button { font: inherit; color: inherit; }
 .where small { color: var(--hint); font-size: 11.5px; font-weight: 500; }
 .nw, .due b { white-space: nowrap; }
 @media (max-width: 359px) {
-  .list.deadlines { --inset: 72px; }
-  .list.deadlines .row { gap: 10px; padding-right: 12px; }
-  .list.deadlines .due { width: 50px; }
-  .list.deadlines .due b { font-size: 13.5px; }
+  .list.deadlines { --inset: 80px; }
+  .list.deadlines .due { width: 54px; }
+  .list.deadlines .due b { font-size: 13px; }
   .where b { font-size: 14px; }
 }
 .changed { display: inline-block; margin-top: 5px; padding: 1px 7px; border-radius: 6px; font-size: 12px; font-weight: 600;
@@ -548,7 +562,8 @@ textarea.layout { display: block; width: 100%; height: 160px; margin-top: 10px; 
 .foot.sync-foot .ic { vertical-align: -2px; margin-right: 2px; }
 .foot.sync-foot .link-btn { display: block; margin: 6px auto 0; font-size: 13px; }
 
-/* "Add to your calendar" on the Deadlines tab */
+/* "Add to your calendar" on the Deadlines tab, clear of the note above it */
+#cal > .card:first-child { margin-top: 16px; }
 .tile.cal { --tile: #ff3b30; }
 .tile.gcal { --tile: #1a73e8; }
 .tile.acal { --tile: #ff3b30; }
